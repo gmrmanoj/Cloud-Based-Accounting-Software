@@ -1,0 +1,10 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "tasks": {
+    "//#format:check": { "outputs": [] },
+    "//#lint": { "outputs": [] },
+    "//#typecheck": { "outputs": [] },
+    "//#test": { "outputs": [] },
+    "//#openapi:validate": { "outputs": [] }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Cloud Accounting Platform API", "version": "1.0.0", "description": "Day 1 contract skeleton. Server-side authorization is mandatory." },
+  "servers": [{ "url": "/api/v1" }],
+  "paths": {
+    "/auth/session": { "get": { "operationId": "getCurrentSession", "responses": { "200": { "description": "Current authenticated context" } } } },
+    "/organizations": { "get": { "operationId": "listOrganizations", "responses": { "200": { "description": "Organization page" } } } },
+    "/clients": { "get": { "operationId": "listClientProfiles", "responses": { "200": { "description": "Client profile page" } } } },
+    "/users": { "get": { "operationId": "listUsers", "responses": { "200": { "description": "User page" } } } },
+    "/staff": { "get": { "operationId": "listStaff", "responses": { "200": { "description": "Staff page" } } } },
+    "/memberships": { "get": { "operationId": "listMemberships", "responses": { "200": { "description": "Membership page" } } } },
+    "/roles": { "get": { "operationId": "listRoles", "responses": { "200": { "description": "Role page" } } } },
+    "/permissions": { "get": { "operationId": "listPermissions", "responses": { "200": { "description": "Permission catalogue" } } } },
+    "/branches": { "get": { "operationId": "listBranches", "responses": { "200": { "description": "Branch page" } } } },
+    "/fiscal-years": { "get": { "operationId": "listFiscalYears", "responses": { "200": { "description": "Fiscal year page" } } } },
+    "/documents": { "get": { "operationId": "listDocuments", "responses": { "200": { "description": "Document page" } } } },
+    "/document-versions": { "get": { "operationId": "listDocumentVersions", "responses": { "200": { "description": "Document version page" } } } },
+    "/document-links": { "get": { "operationId": "listDocumentLinks", "responses": { "200": { "description": "Typed document-link page" } } } },
+    "/portal/uploads": { "post": { "operationId": "submitClientUpload", "description": "Creates source evidence only; never a voucher or ledger effect.", "responses": { "202": { "description": "Evidence accepted for review" } } } },
+    "/portal/communications": { "get": { "operationId": "listClientCommunications", "responses": { "200": { "description": "Released communication page" } } } },
+    "/portal/correction-requests": { "post": { "operationId": "submitClientCorrectionRequest", "description": "Requests review only; never changes the target record.", "responses": { "202": { "description": "Request submitted" } } } },
+    "/engagements": { "get": { "operationId": "listEngagements", "responses": { "200": { "description": "Practice engagement page" } } } },
+    "/tasks": { "get": { "operationId": "listTasks", "responses": { "200": { "description": "Practice task page" } } } },
+    "/voucher-drafts": { "post": { "operationId": "createVoucherDraft", "description": "Accounting draft only; not posting.", "responses": { "201": { "description": "Voucher draft" } } } },
+    "/bank-statement-submissions": { "post": { "operationId": "submitBankStatement", "description": "Evidence submission only.", "responses": { "202": { "description": "Statement accepted for review" } } } },
+    "/bank-statement-lines": { "get": { "operationId": "listBankStatementLines", "responses": { "200": { "description": "Reviewed statement-line page" } } } },
+    "/opening-balance-batches": { "post": { "operationId": "createOpeningBalanceBatch", "responses": { "201": { "description": "Controlled ledger opening batch" } } } },
+    "/inventory-opening-batches": { "post": { "operationId": "createInventoryOpeningBatch", "responses": { "201": { "description": "Controlled inventory opening batch" } } } },
+    "/fair-value-measurements": { "post": { "operationId": "createFairValueMeasurement", "responses": { "201": { "description": "Evidence-backed measurement" } } } },
+    "/fair-value-draft-vouchers": { "get": { "operationId": "listFairValueDraftVouchers", "description": "System-generated draft vouchers only; approval and posting are separate.", "responses": { "200": { "description": "Draft voucher page" } } } },
+    "/capture-batches": { "post": { "operationId": "submitCaptureBatch", "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }], "responses": { "202": { "description": "Capture received" } } } },
+    "/sync": { "post": { "operationId": "synchronizeMobile", "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }], "responses": { "200": { "description": "Sync result" } } } }
+  },
+  "components": {
+    "parameters": { "IdempotencyKey": { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "minLength": 16 } } },
+    "schemas": {
+      "OpaqueId": { "type": "string", "format": "uuid", "description": "Opaque UUIDv7 or equivalent." },
+      "UtcTimestamp": { "type": "string", "format": "date-time", "description": "UTC system timestamp." },
+      "BusinessDate": { "type": "string", "format": "date", "description": "Local accounting/business date, distinct from timestamp." },
+      "DecimalAmount": { "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$", "description": "Decimal string; binary floating point is prohibited." },
+      "VersionedResource": { "type": "object", "required": ["id", "version", "createdAt", "updatedAt"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "version": { "type": "integer", "minimum": 1 }, "createdAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "updatedAt": { "$ref": "#/components/schemas/UtcTimestamp" } } },
+      "ApiError": { "type": "object", "required": ["code", "message", "correlationId", "retryable"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "fieldErrors": { "type": "object", "additionalProperties": { "type": "string" } }, "correlationId": { "type": "string" }, "retryable": { "type": "boolean" } } },
+      "Page": { "type": "object", "required": ["items", "limit"], "properties": { "items": { "type": "array", "items": {} }, "cursor": { "type": "string" }, "limit": { "type": "integer", "minimum": 1 } } },
+      "RequestContext": { "type": "object", "required": ["actorUserId", "activeOrganizationId", "correlationId"], "properties": { "actorUserId": { "$ref": "#/components/schemas/OpaqueId" }, "activeOrganizationId": { "$ref": "#/components/schemas/OpaqueId" }, "clientOrganizationId": { "$ref": "#/components/schemas/OpaqueId" }, "branchId": { "$ref": "#/components/schemas/OpaqueId" }, "fiscalYearId": { "$ref": "#/components/schemas/OpaqueId" }, "correlationId": { "type": "string" } } },
+      "SyncEnvelope": { "type": "object", "required": ["deviceId", "operations"], "properties": { "deviceId": { "$ref": "#/components/schemas/OpaqueId" }, "operations": { "type": "array", "items": { "type": "object" } } } },
+      "DomainEvent": { "type": "object", "required": ["eventId", "eventType", "schemaVersion", "occurredAt", "producer", "organizationId", "aggregateId", "correlationId", "payload"], "properties": { "eventId": { "$ref": "#/components/schemas/OpaqueId" }, "eventType": { "type": "string" }, "schemaVersion": { "type": "integer" }, "occurredAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "producer": { "type": "string" }, "organizationId": { "$ref": "#/components/schemas/OpaqueId" }, "aggregateId": { "$ref": "#/components/schemas/OpaqueId" }, "correlationId": { "type": "string" }, "payload": { "type": "object" } } },
+      "AuditEvent": { "type": "object", "required": ["actorUserId", "occurredAt", "action", "outcome", "correlationId"], "properties": { "actorUserId": { "$ref": "#/components/schemas/OpaqueId" }, "occurredAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "action": { "type": "string" }, "outcome": { "enum": ["SUCCESS", "DENIED", "FAILURE"] }, "correlationId": { "type": "string" } } },
+      "PermissionKey": { "type": "string", "pattern": "^[a-z]+\\.[a-z_]+\\.[a-z_]+$", "description": "Scoped by organization/client/branch/FY server-side." }
+    }
+  }
+}
