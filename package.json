@@ -15,6 +15,11 @@
     "test:architecture": "node --test tests/architecture/**/*.test.mjs",
     "test:contracts": "node --test tests/contracts/**/*.test.mjs",
     "openapi:validate": "node scripts/validate-openapi.mjs",
-    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm openapi:validate"
+    "branch:preflight": "node scripts/worktree.mjs preflight --base main",
+    "scope:validate": "node scripts/check-change-scope.mjs --base main",
+    "workspace:validate": "node scripts/validate-workspace.mjs",
+    "migration:validate": "node scripts/validate-migrations.mjs --base main",
+    "repository:policy": "node scripts/repository-policy.mjs",
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm openapi:validate && pnpm repository:policy"
   }
 }

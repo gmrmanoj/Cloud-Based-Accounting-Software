@@ -5,6 +5,7 @@
     "//#lint": { "outputs": [] },
     "//#typecheck": { "outputs": [] },
     "//#test": { "outputs": [] },
-    "//#openapi:validate": { "outputs": [] }
+    "//#openapi:validate": { "outputs": [] },
+    "//#repository:policy": { "outputs": [] }
   }
 }

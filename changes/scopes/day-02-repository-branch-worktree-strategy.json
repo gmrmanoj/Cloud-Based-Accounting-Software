@@ -1,0 +1,25 @@
+{
+  "taskId": "day-02-branch-worktree-strategy",
+  "branch": "chore/repository/day-02-branch-worktree-strategy",
+  "area": "repository",
+  "owner": "Shared Foundation repository governance",
+  "base": "c00a732",
+  "permittedPaths": [
+    "AGENTS.md",
+    "README.md",
+    "repository-policy.json",
+    "changes/**",
+    "docs/repository-governance/**",
+    "scripts/**",
+    "tests/repository/**",
+    "package.json",
+    "turbo.json"
+  ],
+  "crossTrack": [],
+  "contractImpact": "none",
+  "migrationImpact": "governance only; no runtime migration",
+  "compatibility": "additive",
+  "requiredReview": ["repository owner", "shared-foundation review"],
+  "requiredTests": ["pnpm verify", "pnpm repository:policy", "pnpm migration:validate"],
+  "status": "active"
+}

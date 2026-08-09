@@ -10,6 +10,7 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm openapi:validate
+pnpm repository:policy
 pnpm verify
 ```
 
@@ -17,3 +18,4 @@ This repository contains contracts and architectural enforcement only. It does n
 
 See `Day_01_Integrated_Platform_Architecture.md` for the approved baseline and `docs/architecture/` for the implementation records.
 
+Repository branch, worktree, change-scope, compatibility, and migration governance are documented in `docs/repository-governance/`.

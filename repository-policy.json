@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "branchPatterns": {
+    "common": "^(?:feature|fix)/common/[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "practice": "^(?:feature|fix)/practice/[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "accounting": "^(?:feature|fix)/accounting/[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "mobile": "^(?:feature|fix)/mobile/[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "repository": "^(?:chore/repository|fix/repository)/[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "docs": "^docs/[a-z0-9]+(?:-[a-z0-9]+)*$"
+  },
+  "ownedPaths": {
+    "common": ["packages/common/**", "packages/contracts/**", "database/migrations/common/**"],
+    "practice": ["packages/practice/**", "database/migrations/practice/**", "tests/practice/**", "docs/practice/**"],
+    "accounting": ["packages/accounting/**", "database/migrations/accounting/**", "tests/accounting/**", "docs/accounting/**"],
+    "mobile": ["apps/mobile/**", "tests/mobile/**", "docs/mobile/**"],
+    "repository": [".gitignore", "AGENTS.md", "README.md", "repository-policy.json", "changes/**", "docs/repository-governance/**", "scripts/**", "tests/repository/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json", "turbo.json"],
+    "docs": ["docs/**", "*.md"]
+  },
+  "compositionPaths": ["apps/api/**", "apps/web/**", "openapi/v1/**", "tests/architecture/**", "tests/contracts/**"],
+  "migration": {
+    "folders": ["common", "practice", "accounting"],
+    "filenamePattern": "^\\d{8}T\\d{6}Z_(common|practice|accounting)_[a-z0-9]+(?:-[a-z0-9]+)*\\.sql$"
+  },
+  "compatibility": ["additive", "deprecating", "breaking"]
+}
