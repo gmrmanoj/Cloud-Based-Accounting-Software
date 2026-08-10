@@ -15,11 +15,17 @@ const filesArgument = option("--files");
 const git = (...command) => execFileSync("git", command, { cwd: root, encoding: "utf8" }).trim();
 const policy = await readJson(join(root, "repository-policy.json"));
 const branch = option("--branch") ?? git("branch", "--show-current");
-const changed = filesArgument ? filesArgument.split(",").filter(Boolean) : [...new Set([
-  ...git("diff", "--name-only", `${base}...HEAD`).split("\n"),
+const workingChanges = [...new Set([
   ...git("diff", "--name-only").split("\n"),
   ...git("diff", "--cached", "--name-only").split("\n"),
   ...git("ls-files", "--others", "--exclude-standard").split("\n")
+].filter(Boolean))].sort();
+const changed = branch === "main" ? [...new Set([
+  ...workingChanges,
+  ...(filesArgument ? filesArgument.split(",").filter(Boolean) : [])
+])].sort() : filesArgument ? filesArgument.split(",").filter(Boolean) : [...new Set([
+  ...git("diff", "--name-only", `${base}...HEAD`).split("\n"),
+  ...workingChanges
 ].filter(Boolean))].sort();
 const requested = option("--scope");
 let scopePath = requested ? join(root, requested) : undefined;

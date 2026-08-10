@@ -22,6 +22,10 @@ export function branchArea(branch, policy) {
 
 export function validateScope({ branch, changedFiles, policy, scope }) {
   const errors = [];
+  if (branch === "main") {
+    if (changedFiles.length) errors.push("Direct implementation changes on main are prohibited; create an approved short-lived task branch before changing files.");
+    return { errors, area: "integration" };
+  }
   const area = branchArea(branch, policy);
   if (!area) return { errors: [`Unsupported branch name: ${branch}`], area: undefined };
   if (changedFiles.length === 0) return { errors, area };

@@ -13,6 +13,19 @@ test("valid Practice-only declared scope passes", () => {
   assert.deepEqual(validateScope({ branch, changedFiles: ["packages/practice/src/task.ts"], policy, scope: scope(branch, "practice", ["packages/practice/**"]) }).errors, []);
 });
 
+test("clean integrated main passes without a task declaration", () => {
+  assert.deepEqual(validateScope({ branch: "main", changedFiles: [], policy, scope: undefined }).errors, []);
+});
+
+test("direct changes on main require an approved task branch", () => {
+  const errors = validateScope({ branch: "main", changedFiles: ["packages/practice/src/task.ts"], policy, scope: scope("main", "practice", ["packages/practice/**"]) }).errors;
+  assert.match(errors.join("\n"), /direct implementation changes on main are prohibited.*short-lived task branch/i);
+});
+
+test("unsupported branch remains invalid", () => {
+  assert.match(validateScope({ branch: "experiment/unsafe", changedFiles: [], policy, scope: undefined }).errors.join("\n"), /unsupported branch/i);
+});
+
 test("valid Accounting-only declared scope passes", () => {
   const branch = "feature/accounting/voucher-draft";
   assert.deepEqual(validateScope({ branch, changedFiles: ["packages/accounting/src/draft.ts"], policy, scope: scope(branch, "accounting", ["packages/accounting/**"]) }).errors, []);

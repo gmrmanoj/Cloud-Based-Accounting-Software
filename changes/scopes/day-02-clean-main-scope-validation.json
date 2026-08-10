@@ -1,0 +1,21 @@
+{
+  "taskId": "day-02-clean-main-scope-validation",
+  "branch": "fix/repository/day-02-clean-main-scope-validation",
+  "area": "repository",
+  "owner": "Shared Foundation repository governance",
+  "base": "93de2d2",
+  "permittedPaths": [
+    "changes/**",
+    "docs/repository-governance/**",
+    "scripts/check-change-scope.mjs",
+    "scripts/lib/repository-policy.mjs",
+    "tests/repository/**"
+  ],
+  "crossTrack": [],
+  "contractImpact": "none",
+  "migrationImpact": "none",
+  "compatibility": "additive",
+  "requiredReview": ["repository owner"],
+  "requiredTests": ["pnpm test", "pnpm scope:validate", "pnpm verify"],
+  "status": "active"
+}
