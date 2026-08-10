@@ -3,6 +3,8 @@
   "info": { "title": "Cloud Accounting Platform API", "version": "1.0.0", "description": "Day 1 contract skeleton. Server-side authorization is mandatory." },
   "servers": [{ "url": "/api/v1" }],
   "paths": {
+    "/health/live": { "get": { "operationId": "getLiveness", "description": "Anonymous process liveness check with no dependency or sensitive-detail disclosure.", "responses": { "200": { "description": "Process is responsive" } } } },
+    "/health/ready": { "get": { "operationId": "getReadiness", "description": "Anonymous dependency readiness check with no infrastructure-detail disclosure.", "responses": { "200": { "description": "Required local dependencies are ready" }, "503": { "description": "A required dependency is unavailable" } } } },
     "/auth/session": { "get": { "operationId": "getCurrentSession", "responses": { "200": { "description": "Current authenticated context" } } } },
     "/organizations": { "get": { "operationId": "listOrganizations", "responses": { "200": { "description": "Organization page" } } } },
     "/clients": { "get": { "operationId": "listClientProfiles", "responses": { "200": { "description": "Client profile page" } } } },

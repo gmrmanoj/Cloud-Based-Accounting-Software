@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "packageManager": "pnpm@11.16.0",
+  "engines": {
+    "node": "24.19.0",
+    "pnpm": "11.16.0"
+  },
   "devDependencies": {
     "turbo": "^2.5.0",
     "typescript": "^5.9.0"
@@ -20,6 +24,12 @@
     "workspace:validate": "node scripts/validate-workspace.mjs",
     "migration:validate": "node scripts/validate-migrations.mjs --base main",
     "repository:policy": "node scripts/repository-policy.mjs",
+    "local:stack:start": "docker compose up --build --wait",
+    "local:stack:status": "docker compose ps",
+    "local:stack:logs": "docker compose logs --follow",
+    "local:stack:stop": "docker compose down",
+    "local:stack:validate": "docker compose config --quiet",
+    "local:stack:test": "node --test tests/development/stack.integration.test.mjs",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm openapi:validate && pnpm repository:policy"
   }
 }

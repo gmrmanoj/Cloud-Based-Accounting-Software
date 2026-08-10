@@ -1,0 +1,121 @@
+name: cloud-accounting-local
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cloud-accounting-local-api:day-03
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_PORT: "3000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cloud_accounting_dev}:${POSTGRES_PASSWORD:-local-development-password-change-me}@postgres:5432/${POSTGRES_DB:-cloud_accounting_dev}
+      OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:-platform-documents-dev}
+      OBJECT_STORAGE_REGION: us-east-1
+      OBJECT_STORAGE_ACCESS_KEY: ${MINIO_API_ACCESS_KEY:-local-platform-api}
+      OBJECT_STORAGE_SECRET_KEY: ${MINIO_API_SECRET_KEY:-local-development-minio-api-secret-change-me}
+      OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
+    ports:
+      - "${API_HOST_BIND_ADDRESS:-127.0.0.1}:${API_HOST_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health/live').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  postgres:
+    image: postgres:17.5-alpine@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloud_accounting_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-cloud_accounting_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-password-change-me}
+    ports:
+      - "${POSTGRES_HOST_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z@sha256:a1ea29fa28355559ef137d71fc570e508a214ec84ff8083e39bc5428980b015e
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-local-minio-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-development-minio-root-password-change-me}
+    ports:
+      - "${MINIO_HOST_BIND_ADDRESS:-127.0.0.1}:${MINIO_HOST_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_HOST_BIND_ADDRESS:-127.0.0.1}:${MINIO_CONSOLE_HOST_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z@sha256:aead63c77f9db9107f1696fb08ecb0faeda23729cde94b0f663edf4fe09728e3
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-local-minio-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-development-minio-root-password-change-me}
+      MINIO_API_ACCESS_KEY: ${MINIO_API_ACCESS_KEY:-local-platform-api}
+      MINIO_API_SECRET_KEY: ${MINIO_API_SECRET_KEY:-local-development-minio-api-secret-change-me}
+      OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:-platform-documents-dev}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" >/dev/null 2>&1; do sleep 2; done
+        mc mb --ignore-existing "local/$${OBJECT_STORAGE_BUCKET}"
+        if mc admin user info local "$${MINIO_API_ACCESS_KEY}" >/dev/null 2>&1; then
+          mc admin user remove local "$${MINIO_API_ACCESS_KEY}"
+        fi
+        mc admin user add local "$${MINIO_API_ACCESS_KEY}" "$${MINIO_API_SECRET_KEY}"
+        cat > /tmp/platform-documents-policy.json <<POLICY
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+              "Resource": ["arn:aws:s3:::$${OBJECT_STORAGE_BUCKET}/*"]
+            },
+            {
+              "Effect": "Allow",
+              "Action": ["s3:ListBucket"],
+              "Resource": ["arn:aws:s3:::$${OBJECT_STORAGE_BUCKET}"]
+            }
+          ]
+        }
+        POLICY
+        if mc admin policy info local platform-documents-rw >/dev/null 2>&1; then
+          mc admin policy remove local platform-documents-rw
+        fi
+        mc admin policy create local platform-documents-rw /tmp/platform-documents-policy.json
+        mc admin policy attach local platform-documents-rw --user "$${MINIO_API_ACCESS_KEY}"
+
+volumes:
+  postgres_data:
+  minio_data:

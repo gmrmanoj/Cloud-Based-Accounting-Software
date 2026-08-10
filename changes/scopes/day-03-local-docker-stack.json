@@ -1,0 +1,82 @@
+{
+  "taskId": "day-03-local-docker-stack",
+  "branch": "feature/common/day-03-local-docker-stack",
+  "area": "common",
+  "owner": "Shared Foundation local development environment",
+  "base": "40d33db",
+  "permittedPaths": [
+    "changes/scopes/day-03-local-docker-stack.json",
+    ".dockerignore",
+    ".env.example",
+    "compose.yaml",
+    "Dockerfile",
+    "README.md",
+    "package.json",
+    "pnpm-lock.yaml",
+    "tsconfig.json",
+    "apps/api/**",
+    "openapi/v1/platform.openapi.json",
+    "tests/contracts/openapi.test.mjs",
+    "tests/development/**"
+  ],
+  "crossTrack": [
+    {
+      "path": "changes/scopes/day-03-local-docker-stack.json",
+      "reason": "Required machine-readable declaration for this Common task branch."
+    },
+    {
+      "path": ".dockerignore",
+      "reason": "Repository-wide build context protection for the local development stack."
+    },
+    {
+      "path": ".env.example",
+      "reason": "Repository-wide local development configuration template."
+    },
+    {
+      "path": "compose.yaml",
+      "reason": "Repository composition surface for the integrated local stack."
+    },
+    {
+      "path": "Dockerfile",
+      "reason": "Repository composition surface for the API development container."
+    },
+    {
+      "path": "README.md",
+      "reason": "Shared developer setup documentation."
+    },
+    {
+      "path": "package.json",
+      "reason": "Shared lifecycle commands and server-only dependency declaration."
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "reason": "Lockfile update required by approved server-only dependencies."
+    },
+    {
+      "path": "tsconfig.json",
+      "reason": "Node TypeScript runtime requires explicit TypeScript import paths in the API composition root."
+    },
+    {
+      "path": "apps/api/**",
+      "reason": "API composition root owns the server-only health and dependency connectivity runtime."
+    },
+    {
+      "path": "openapi/v1/platform.openapi.json",
+      "reason": "Additive operational health endpoints belong in the versioned public API contract."
+    },
+    {
+      "path": "tests/contracts/openapi.test.mjs",
+      "reason": "Shared OpenAPI contract regression coverage for additive health endpoints."
+    },
+    {
+      "path": "tests/development/**",
+      "reason": "Isolated local-stack verification outside a domain-owned test area."
+    }
+  ],
+  "contractImpact": "additive operational health endpoints only",
+  "migrationImpact": "none; no schema, migration, or business table is introduced",
+  "compatibility": "additive",
+  "requiredReview": ["repository owner", "shared-foundation review", "security review"],
+  "requiredTests": ["pnpm verify", "docker compose config --quiet", "isolated local stack acceptance", "health endpoint checks"],
+  "status": "active"
+}

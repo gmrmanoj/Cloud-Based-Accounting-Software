@@ -1,1 +1,17 @@
-{ "name": "@platform/api", "private": true, "version": "0.1.0", "type": "module" }
+{
+  "name": "@platform/api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types src/server.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1106.0",
+    "pg": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "@types/pg": "^8.21.0"
+  }
+}

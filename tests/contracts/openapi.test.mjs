@@ -10,4 +10,8 @@ test("OpenAPI skeleton is versioned and includes idempotent mobile operations", 
 test("client portal has no accounting mutation endpoint", () => {
   for (const path of Object.keys(api.paths).filter((path) => path.startsWith("/portal/"))) assert.ok(!/(voucher|opening|fair-value|post|approve)/i.test(path), path);
 });
-
+test("operational health endpoints are additive and expose readiness failure", () => {
+  assert.ok(api.paths["/health/live"]?.get.responses["200"]);
+  assert.ok(api.paths["/health/ready"]?.get.responses["200"]);
+  assert.ok(api.paths["/health/ready"]?.get.responses["503"]);
+});
