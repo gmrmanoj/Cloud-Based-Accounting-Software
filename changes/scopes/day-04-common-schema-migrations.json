@@ -1,0 +1,81 @@
+{
+  "taskId": "day-04-common-schema-migrations",
+  "branch": "feature/common/day-04-common-schema-migrations",
+  "area": "common",
+  "owner": "Shared Foundation common database architecture",
+  "base": "e55bcfd2f149ad22b324bc3acf25e91b7f4b6ae6",
+  "permittedPaths": [
+    "changes/scopes/day-04-common-schema-migrations.json",
+    "database/migrations/common/**",
+    "apps/api/scripts/migrate.mjs",
+    "apps/api/package.json",
+    "package.json",
+    "README.md",
+    "docs/architecture/ADR-003-common-database-schema.md",
+    "docs/architecture/common-database-schema.md",
+    "docs/architecture/traceability.md",
+    "scripts/lib/repository-policy.mjs",
+    "tests/repository/policy.test.mjs",
+    "tests/development/stack.integration.test.mjs",
+    "tests/database/**"
+  ],
+  "crossTrack": [
+    {
+      "path": "changes/scopes/day-04-common-schema-migrations.json",
+      "reason": "Required machine-readable declaration for this Common task branch."
+    },
+    {
+      "path": "apps/api/scripts/migrate.mjs",
+      "reason": "The API composition package owns the explicit direct-pg migration runner; migrations never run during API startup."
+    },
+    {
+      "path": "apps/api/package.json",
+      "reason": "Adds only the explicit migration command using the package's existing pg dependency."
+    },
+    {
+      "path": "package.json",
+      "reason": "Adds root migration and isolated Day 4 database verification commands."
+    },
+    {
+      "path": "README.md",
+      "reason": "Documents explicit migration operation and Docker-backed verification requirements."
+    },
+    {
+      "path": "docs/architecture/**",
+      "reason": "Shared architecture decision, exact relational model, limitations and traceability."
+    },
+    {
+      "path": "scripts/lib/repository-policy.mjs",
+      "reason": "Extends shared static migration ownership checks without changing domain runtime behavior."
+    },
+    {
+      "path": "tests/repository/policy.test.mjs",
+      "reason": "Repository-governance regression coverage for migration namespace and cross-domain ownership rules."
+    },
+    {
+      "path": "tests/development/stack.integration.test.mjs",
+      "reason": "Repairs the existing Day 3 Docker integration harness so bounded timeouts terminate the exact Compose process group and cannot leave plugin descendants or a hung verification runner."
+    },
+    {
+      "path": "tests/database/**",
+      "reason": "Isolated Docker-backed Common schema, migration, relational tenant-integrity and cleanup verification."
+    }
+  ],
+  "contractImpact": "none; existing /api/v1 behavior and document-links abstraction remain unchanged",
+  "migrationImpact": "additive Common schema bootstrap and shared-foundation tables; Practice and Accounting namespaces are reserved without business tables",
+  "compatibility": "additive",
+  "requiredReview": [
+    "repository owner",
+    "shared-foundation review",
+    "security review",
+    "accounting-domain boundary review"
+  ],
+  "requiredTests": [
+    "pnpm scope:validate",
+    "pnpm migration:validate",
+    "pnpm repository:policy",
+    "pnpm db:test",
+    "pnpm verify"
+  ],
+  "status": "active"
+}

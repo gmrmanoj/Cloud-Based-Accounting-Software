@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "db:migrate": "node scripts/migrate.mjs",
     "start": "node --experimental-strip-types src/server.ts"
   },
   "dependencies": {

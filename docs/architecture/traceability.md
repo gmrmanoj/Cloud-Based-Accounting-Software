@@ -11,3 +11,19 @@
 | Client correction cannot modify financial data | `accounting-invariants.md`; `invariants.test.mjs` |
 | Opening/fair-value rules remain Accounting-owned | `accounting-invariants.md`; `invariants.test.mjs` |
 
+## Day 4 common database traceability
+
+| Requirement | Evidence/test |
+|---|---|
+| Common, Practice and Accounting namespaces; no application tables in `public` | Common bootstrap migration; `common-schema.integration.test.mjs` |
+| One organization/client identity and organization-owned branch/FY | `ADR-003-common-database-schema.md`; tenant/identity migration; integration fixtures |
+| Tenant-root/global exceptions and non-null tenant keys are explicit | `common-database-schema.md`; exhaustive PostgreSQL catalogue assertion |
+| Same-tenant and provider/client references are composite, indexed and concurrency-safe | DDL constraints; FK-index catalogue assertion; two-session race fixtures |
+| Current document version belongs to the same tenant and document | composite current-version FK; wrong-document and cross-tenant tests |
+| Immutable version content, terminal scan transition and append-only releases | document triggers/checks; positive and negative integration fixtures |
+| No polymorphic document links or duplicate/cross-domain masters | fail-closed lexical migration ownership validator; formatted, commented, ordinary/escape/dollar-string, direct-setting and cross-domain policy fixtures |
+| Audit actor context is user/membership/grant consistent and append-only | composite actor FK, explicit context check and Docker-backed positive/negative tests |
+| Notification read/dismissal and tenant-scoped delivery/idempotency | timestamp checks and Docker-backed recipient/delivery/inbox fixtures |
+| Migration bootstrap, checksum, ordering, concurrency, rollback, missing history, lock timeout and forward fix | direct-`pg` runner; migration integration tests |
+| Relational integrity is not misrepresented as runtime row security | ADR-003 and Common schema architecture documentation |
+| Existing architecture, OpenAPI and Day 3 stack remain unchanged | complete `pnpm verify` |
