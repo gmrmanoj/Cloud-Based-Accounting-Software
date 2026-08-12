@@ -1,0 +1,40 @@
+{
+  "taskId": "day-05-modular-commercial-product-alignment",
+  "branch": "docs/day-05-modular-commercial-product-alignment",
+  "area": "docs",
+  "owner": "Integrated platform architecture and commercial product governance",
+  "base": "bd7ad0fb4b49c262ebdaf22f1103f9d7c937b4ba",
+  "permittedPaths": [
+    "changes/scopes/day-05-modular-commercial-product-alignment.json",
+    "docs/architecture/ADR-004-modular-commercial-product-strategy.md",
+    "docs/architecture/master-architecture-scope.md",
+    "docs/architecture/roadmap-328-task-units.md",
+    "docs/architecture/data-dictionary-ownership-register.md",
+    "docs/architecture/api-integration-contract-register.md",
+    "docs/architecture/governance-registers.md",
+    "docs/architecture/development-continuity-handoff-policy.md"
+  ],
+  "crossTrack": [
+    {
+      "path": "changes/scopes/day-05-modular-commercial-product-alignment.json",
+      "reason": "Required machine-readable scope declaration for the Day 5 documentation task branch."
+    }
+  ],
+  "contractImpact": "documentation only; no runtime, API, schema, migration or deployment contract changes",
+  "migrationImpact": "none",
+  "compatibility": "additive",
+  "requiredReview": [
+    "repository owner",
+    "platform architecture review",
+    "security and audit review",
+    "commercial product-scope review"
+  ],
+  "requiredTests": [
+    "pnpm scope:validate",
+    "pnpm repository:policy",
+    "pnpm verify",
+    "Day 5 documentation invariant and link checks",
+    "isolated restore-point verification"
+  ],
+  "status": "active"
+}
