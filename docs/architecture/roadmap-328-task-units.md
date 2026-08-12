@@ -31,6 +31,8 @@ Days 287–298 implement selective deployment and packaging principles recorded 
 
 Development-continuity checkpoints are required at every task-day boundary. They are not production backups. The roadmap’s later production backup, retention, disaster-recovery and restore work includes the specific controls scheduled for Days 297 and 326 and remains mandatory.
 
+Performance validation remains part of the 328-task-unit roadmap within Stabilization & Production task units 323–324. Task unit 323 covers load/performance validation of Practice search/dashboard and Android synchronization/upload under realistic connectivity. Task unit 324 covers accounting reports, financial outputs, voucher concurrency, OCR, company-document generation and bank-statement processing. Validation includes agreed response targets, concurrency and data-integrity protection, retry behaviour and duplicate-action prevention where applicable. Performance results and any required optimization must be evidenced before final production acceptance; this roadmap does not claim that performance testing is already implemented or complete.
+
 ## Historical boundary
 
 Days 1–4 retain their original approved scope, commits, ADRs and evidence. Day 5 expands only future architecture. Nothing in this roadmap reclassifies or invalidates completed work.

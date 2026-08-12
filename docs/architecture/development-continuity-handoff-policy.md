@@ -63,6 +63,16 @@ The handoff states:
 
 The handoff must be sufficient for a different device, user account or Codex task to continue without relying on conversation history, the original account, browser state, shell history or undeclared local files.
 
+## Task-transition authorization gates
+
+Implementation authorization, commit authorization, independent review authorization and integration authorization are separate mandatory gates. Initial implementation must remain uncommitted unless commitment is separately authorized. Before commit authorization, the implementation report, complete diff, test results, scope compliance and repository state must be reviewed.
+
+A committed task must receive an independent, read-only post-commit review before integration may be authorized. Integration occurs only after that review passes and only under a separate, bounded fast-forward integration instruction. Successful implementation, testing or commitment does not itself authorize integration. A handoff's “next authorized action” records the current gate only and does not replace any required separate authorization.
+
+The next task unit must not begin from an unreviewed or unintegrated feature branch, while the current task has an unresolved blocker, major finding or integration-preventing finding, or before the reviewed task is integrated into `main`. Before the next task begins, the reviewed commit must be integrated as authorized, there must be a clean main at the expected reviewed HEAD, no staged, unstaged or untracked task residue may remain, and required checkpoints and review evidence must remain preserved.
+
+If integration would not be a fast-forward, or if `main` moved unexpectedly, stop for review rather than merge, rebase or force the result.
+
 ## Uncommitted task-day preservation
 
 When a task must remain uncommitted, its checkpoint demonstrably restores every staged, unstaged and untracked change. A compressed archive of the complete checkpoint is stored beside (not inside) the checkpoint directory with a separate SHA-256 checksum. The archive excludes itself, secrets and recreatable dependency/build artifacts.
