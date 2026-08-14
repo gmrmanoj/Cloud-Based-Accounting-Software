@@ -27,3 +27,16 @@
 | Migration bootstrap, checksum, ordering, concurrency, rollback, missing history, lock timeout and forward fix | direct-`pg` runner; migration integration tests |
 | Relational integrity is not misrepresented as runtime row security | ADR-003 and Common schema architecture documentation |
 | Existing architecture, OpenAPI and Day 3 stack remain unchanged | complete `pnpm verify` |
+
+## Day 6 Common API contract traceability
+
+| Requirement | Evidence/test |
+|---|---|
+| Versioned sign-in, sign-out, renewal, current-principal, membership and active-organization contracts | `platform.openapi.json`; `common-api.test.mjs`; `openapi.test.mjs` |
+| Opaque cookie and CSRF posture without bearer/access/refresh tokens in JSON | `common-api-authentication-organization-contracts.md`; OpenAPI security scheme/headers; secret-field contract tests |
+| Global user with multiple memberships and server-resolved active organization | shared TypeScript contracts/validators; positive and negative principal/selection tests |
+| Fail-closed tenant context and cross-tenant non-disclosure | status/code contract; OpenAPI `404`; documentation invariant tests |
+| RFC 9457-compatible errors for `400`, `401`, `403`, `404`, `409`, `422` and `429` | Status-discriminated `ProblemDetails`; deterministic status/code and URI-reference tests |
+| Canonical authentication and organization security-audit event envelopes | `SecurityAuditEvent`; event-name, actor/subject and safe-metadata tests |
+| Runtime authentication, sessions, middleware, RBAC and persistence remain deferred | Day 6 architecture boundary; no app or migration path in the Day 6 scope |
+| Fresh worktrees do not require untracked empty future-domain migration directories | migration loader; isolated migration-discovery regression test |

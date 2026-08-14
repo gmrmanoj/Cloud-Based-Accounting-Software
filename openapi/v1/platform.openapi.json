@@ -5,12 +5,150 @@
   "paths": {
     "/health/live": { "get": { "operationId": "getLiveness", "description": "Anonymous process liveness check with no dependency or sensitive-detail disclosure.", "responses": { "200": { "description": "Process is responsive" } } } },
     "/health/ready": { "get": { "operationId": "getReadiness", "description": "Anonymous dependency readiness check with no infrastructure-detail disclosure.", "responses": { "200": { "description": "Required local dependencies are ready" }, "503": { "description": "A required dependency is unavailable" } } } },
-    "/auth/session": { "get": { "operationId": "getCurrentSession", "responses": { "200": { "description": "Current authenticated context" } } } },
-    "/organizations": { "get": { "operationId": "listOrganizations", "responses": { "200": { "description": "Organization page" } } } },
+    "/auth/sign-in": {
+      "post": {
+        "operationId": "signIn",
+        "description": "Authenticates a normalized login identifier using a generic invalid-credentials response. A runtime adapter sets only the opaque HttpOnly session cookie and never returns session tokens in JSON.",
+        "security": [],
+        "parameters": [
+          { "$ref": "#/components/parameters/CorrelationId" },
+          { "$ref": "#/components/parameters/CsrfToken" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SignInRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Authenticated principal and eligible organization context",
+            "headers": { "Set-Cookie": { "$ref": "#/components/headers/SessionCookie" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequestProblem" },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "422": { "$ref": "#/components/responses/ValidationProblem" },
+          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+        }
+      }
+    },
+    "/auth/sign-out": {
+      "post": {
+        "operationId": "signOut",
+        "description": "Idempotently revokes a presented opaque session or clears an already-absent session cookie. Present, invalid, expired, revoked and absent session cookies return the same generic 204 response. Cookie authentication is optional while a signed, bounded CSRF proof obtained during the same-origin application bootstrap remains mandatory and is validated independently of the session.",
+        "security": [{ "cookieSession": [] }, {}],
+        "parameters": [
+          { "$ref": "#/components/parameters/CorrelationId" },
+          { "$ref": "#/components/parameters/CsrfToken" }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session is absent or revoked",
+            "headers": { "Set-Cookie": { "$ref": "#/components/headers/ClearedSessionCookie" } }
+          },
+          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+        }
+      }
+    },
+    "/auth/session": {
+      "get": {
+        "operationId": "getCurrentPrincipal",
+        "description": "Returns the global user, active opaque-session state, eligible active memberships and current server-resolved organization context.",
+        "security": [{ "cookieSession": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/CorrelationId" }],
+        "responses": {
+          "200": {
+            "description": "Current authenticated principal",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+        }
+      }
+    },
+    "/auth/session/renew": {
+      "post": {
+        "operationId": "renewSession",
+        "description": "Rotates or renews the server-managed opaque session without returning bearer, access or refresh tokens in JSON.",
+        "security": [{ "cookieSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/CorrelationId" },
+          { "$ref": "#/components/parameters/CsrfToken" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Renewed principal and session metadata",
+            "headers": { "Set-Cookie": { "$ref": "#/components/headers/SessionCookie" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" },
+          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+        }
+      }
+    },
+    "/auth/active-organization": {
+      "put": {
+        "operationId": "selectActiveOrganization",
+        "description": "Validates the active global user, organization and membership, changes only server-side session context, and returns the updated principal. The payload identifier is never trusted by itself.",
+        "security": [{ "cookieSession": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/CorrelationId" },
+          { "$ref": "#/components/parameters/CsrfToken" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SelectActiveOrganizationRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated principal and active organization context",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequestProblem" },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" },
+          "404": { "$ref": "#/components/responses/NotFoundProblem" },
+          "409": { "$ref": "#/components/responses/ConflictProblem" },
+          "422": { "$ref": "#/components/responses/ValidationProblem" },
+          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+        }
+      }
+    },
+    "/organizations": {
+      "get": {
+        "operationId": "listEligibleOrganizations",
+        "description": "Lists only active organizations reached through the current active user’s eligible memberships. It is not an organization CRUD contract.",
+        "security": [{ "cookieSession": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/CorrelationId" }],
+        "responses": {
+          "200": {
+            "description": "Eligible organization summaries",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/OrganizationSummary" } } } }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+        }
+      }
+    },
     "/clients": { "get": { "operationId": "listClientProfiles", "responses": { "200": { "description": "Client profile page" } } } },
     "/users": { "get": { "operationId": "listUsers", "responses": { "200": { "description": "User page" } } } },
     "/staff": { "get": { "operationId": "listStaff", "responses": { "200": { "description": "Staff page" } } } },
-    "/memberships": { "get": { "operationId": "listMemberships", "responses": { "200": { "description": "Membership page" } } } },
+    "/memberships": {
+      "get": {
+        "operationId": "listEligibleOrganizationMemberships",
+        "description": "Lists only active memberships whose global user and organization remain active.",
+        "security": [{ "cookieSession": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/CorrelationId" }],
+        "responses": {
+          "200": {
+            "description": "Eligible membership summaries",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/MembershipSummary" } } } }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+        }
+      }
+    },
     "/roles": { "get": { "operationId": "listRoles", "responses": { "200": { "description": "Role page" } } } },
     "/permissions": { "get": { "operationId": "listPermissions", "responses": { "200": { "description": "Permission catalogue" } } } },
     "/branches": { "get": { "operationId": "listBranches", "responses": { "200": { "description": "Branch page" } } } },
@@ -34,14 +172,123 @@
     "/sync": { "post": { "operationId": "synchronizeMobile", "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }], "responses": { "200": { "description": "Sync result" } } } }
   },
   "components": {
-    "parameters": { "IdempotencyKey": { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "minLength": 16 } } },
+    "securitySchemes": {
+      "cookieSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-platform_session",
+        "description": "Opaque server-managed session identifier. HttpOnly; Secure in production; SameSite=Lax; Path=/; bounded lifetime; rotation on renewal and revocation on sign-out."
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "minLength": 16 } },
+      "CorrelationId": { "name": "X-Correlation-ID", "in": "header", "required": false, "description": "Optional caller correlation value. The server validates or replaces it and always resolves a request ID.", "schema": { "$ref": "#/components/schemas/CorrelationId" } },
+      "CsrfToken": { "name": "X-CSRF-Token", "in": "header", "required": true, "description": "Signed, bounded proof obtained from the same-origin application bootstrap and retained independently of the authentication session. Runtime validation uses the CSRF proof, its expiry and same-origin request evidence even when the session cookie is absent; cross-site callers cannot read the bootstrap value or set this header. It is never returned in a public JSON contract or audit payload.", "schema": { "type": "string", "minLength": 16, "writeOnly": true } }
+    },
+    "headers": {
+      "SessionCookie": { "description": "Sets the opaque HttpOnly session cookie using the documented Secure-in-production, SameSite=Lax, Path=/ and bounded-lifetime posture.", "schema": { "type": "string" } },
+      "ClearedSessionCookie": { "description": "Clears __Host-platform_session with an empty value, Max-Age=0 and an Expires date in the past, preserving Path=/, host-only Domain behavior, HttpOnly, Secure in production and SameSite=Lax.", "schema": { "type": "string" } }
+    },
+    "responses": {
+      "BadRequestProblem": { "description": "Malformed request syntax or shape", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/BadRequestProblemDetails" } } } },
+      "UnauthorizedProblem": { "description": "Unauthenticated, invalid credentials, expired session or revoked session", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/UnauthorizedProblemDetails" } } } },
+      "ForbiddenProblem": { "description": "Authenticated but the user, organization, membership or active organization context is inactive or unavailable", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ForbiddenProblemDetails" } } } },
+      "NotFoundProblem": { "description": "Resource is not visible inside the validated active organization context; cross-tenant existence is not disclosed", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/NotFoundProblemDetails" } } } },
+      "ConflictProblem": { "description": "The requested state transition conflicts with current server state", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ConflictProblemDetails" } } } },
+      "ValidationProblem": { "description": "Request syntax was accepted but semantic validation failed", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ValidationProblemDetails" } } } },
+      "RateLimitProblem": { "description": "The caller exceeded a bounded authentication or context-selection rate limit", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/RateLimitProblemDetails" } } } }
+    },
     "schemas": {
-      "OpaqueId": { "type": "string", "format": "uuid", "description": "Opaque UUIDv7 or equivalent." },
-      "UtcTimestamp": { "type": "string", "format": "date-time", "description": "UTC system timestamp." },
-      "BusinessDate": { "type": "string", "format": "date", "description": "Local accounting/business date, distinct from timestamp." },
+      "OpaqueId": { "type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "description": "Canonical lowercase opaque UUID." },
+      "UtcTimestamp": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$", "description": "Strict UTC system timestamp ending in Z with optional one-through-nine-digit fractional seconds; runtime ordering preserves the declared precision." },
+      "RequestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S).+$", "description": "Server-resolved identifier for one request." },
+      "CorrelationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S).+$", "description": "Safe request-chain correlation identifier." },
+      "BusinessDate": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Local accounting/business date, distinct from timestamp." },
       "DecimalAmount": { "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$", "description": "Decimal string; binary floating point is prohibited." },
       "VersionedResource": { "type": "object", "required": ["id", "version", "createdAt", "updatedAt"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "version": { "type": "integer", "minimum": 1 }, "createdAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "updatedAt": { "$ref": "#/components/schemas/UtcTimestamp" } } },
-      "ApiError": { "type": "object", "required": ["code", "message", "correlationId", "retryable"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "fieldErrors": { "type": "object", "additionalProperties": { "type": "string" } }, "correlationId": { "type": "string" }, "retryable": { "type": "boolean" } } },
+      "ApiError": { "type": "object", "deprecated": true, "description": "Day 1 compatibility envelope. New Common endpoints use ProblemDetails.", "required": ["code", "message", "correlationId", "retryable"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "fieldErrors": { "type": "object", "additionalProperties": { "type": "string" } }, "correlationId": { "type": "string" }, "retryable": { "type": "boolean" } } },
+      "ValidationIssue": { "type": "object", "additionalProperties": false, "required": ["code", "field", "message"], "properties": { "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" }, "field": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?=.*\\S).+$" }, "message": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^(?=.*\\S).+$" } } },
+      "ProblemDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "detail", "code", "correlationId", "requestId", "retryable"],
+        "properties": {
+          "type": { "type": "string", "format": "uri-reference", "minLength": 1, "maxLength": 2048 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?=.*\\S).+$" },
+          "status": { "type": "integer", "enum": [400, 401, 403, 404, 409, 422, 429] },
+          "detail": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(?=.*\\S).+$" },
+          "instance": { "type": "string", "format": "uri-reference", "minLength": 1, "maxLength": 2048 },
+          "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" },
+          "correlationId": { "$ref": "#/components/schemas/CorrelationId" },
+          "requestId": { "$ref": "#/components/schemas/RequestId" },
+          "retryable": { "type": "boolean" },
+          "errors": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/ValidationIssue" } }
+        }
+      },
+      "BadRequestProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 400 }, "code": { "const": "INVALID_REQUEST" } } }] },
+      "UnauthorizedProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 401 }, "code": { "enum": ["AUTHENTICATION_REQUIRED", "INVALID_CREDENTIALS", "SESSION_EXPIRED", "SESSION_REVOKED"] } } }] },
+      "ForbiddenProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 403 }, "code": { "enum": ["ACTIVE_ORGANIZATION_REQUIRED", "USER_INACTIVE", "ORGANIZATION_INACTIVE", "MEMBERSHIP_INACTIVE"] } } }] },
+      "NotFoundProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 404 }, "code": { "const": "RESOURCE_NOT_FOUND" } } }] },
+      "ConflictProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 409 }, "code": { "const": "STATE_CONFLICT" } } }] },
+      "ValidationProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 422 }, "code": { "const": "VALIDATION_FAILED" } } }] },
+      "RateLimitProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 429 }, "code": { "const": "RATE_LIMITED" } } }] },
+      "UserStatus": { "type": "string", "enum": ["ACTIVE", "DISABLED", "ARCHIVED"] },
+      "OrganizationStatus": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"] },
+      "MembershipStatus": { "type": "string", "enum": ["INVITED", "ACTIVE", "SUSPENDED", "ENDED"] },
+      "SessionStatus": { "type": "string", "enum": ["ACTIVE", "EXPIRED", "REVOKED"] },
+      "UserSummary": { "type": "object", "additionalProperties": false, "description": "A successful authenticated-principal response contains an active global user; inactive users use a 403 problem response.", "required": ["id", "displayName", "status"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "displayName": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?=.*\\S).+$" }, "status": { "type": "string", "const": "ACTIVE" } } },
+      "OrganizationSummary": { "type": "object", "additionalProperties": false, "description": "Eligible organization responses contain active organizations only.", "required": ["id", "code", "displayName", "status"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "code": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" }, "displayName": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?=.*\\S).+$" }, "status": { "type": "string", "const": "ACTIVE" } } },
+      "MembershipSummary": { "type": "object", "additionalProperties": false, "description": "The eligible-membership response contains ACTIVE memberships whose user and organization are also active.", "required": ["id", "organization", "status", "joinedOn"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "organization": { "$ref": "#/components/schemas/OrganizationSummary" }, "status": { "type": "string", "const": "ACTIVE" }, "joinedOn": { "$ref": "#/components/schemas/BusinessDate" } } },
+      "ActiveOrganizationContext": { "type": "object", "additionalProperties": false, "required": ["organizationId", "membershipId", "selectedAt"], "properties": { "organizationId": { "$ref": "#/components/schemas/OpaqueId" }, "membershipId": { "$ref": "#/components/schemas/OpaqueId" }, "selectedAt": { "$ref": "#/components/schemas/UtcTimestamp" } } },
+      "SessionSummary": { "type": "object", "additionalProperties": false, "description": "A successful authenticated-principal response represents an active session whose issuedAt and expiresAt are revalidated against the server reference time on every protected request; expired and revoked sessions use 401 problem responses.", "required": ["status", "issuedAt", "expiresAt"], "properties": { "status": { "type": "string", "const": "ACTIVE" }, "issuedAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "expiresAt": { "$ref": "#/components/schemas/UtcTimestamp" }, "renewedAt": { "$ref": "#/components/schemas/UtcTimestamp" } } },
+      "RequestCorrelation": { "type": "object", "additionalProperties": false, "required": ["requestId", "correlationId"], "properties": { "requestId": { "$ref": "#/components/schemas/RequestId" }, "correlationId": { "$ref": "#/components/schemas/CorrelationId" } } },
+      "AuthenticatedPrincipal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["user", "session", "eligibleMemberships", "activeOrganization", "correlation"],
+        "properties": {
+          "user": { "$ref": "#/components/schemas/UserSummary" },
+          "session": { "$ref": "#/components/schemas/SessionSummary" },
+          "eligibleMemberships": { "type": "array", "items": { "$ref": "#/components/schemas/MembershipSummary" } },
+          "activeOrganization": { "oneOf": [{ "$ref": "#/components/schemas/ActiveOrganizationContext" }, { "type": "null" }] },
+          "correlation": { "$ref": "#/components/schemas/RequestCorrelation" }
+        }
+      },
+      "SignInRequest": { "type": "object", "additionalProperties": false, "required": ["loginIdentifier", "password"], "properties": { "loginIdentifier": { "type": "string", "minLength": 1, "maxLength": 320, "pattern": "^(?=.*\\S)(?!.*[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}]).+$", "description": "The raw value is limited to 320 Unicode code points and must not be whitespace-only. Raw and normalized values reject Unicode control, format, line-separator, paragraph-separator and unpaired-surrogate characters. Leading and trailing whitespace are accepted within the raw limit, then trim, NFKC and deterministic en-US locale lowercasing are applied in that order; this is not full Unicode case folding. A normalized value that expands beyond 320 code points is rejected. Runtime validation is authoritative. Confusable detection and stronger internationalized identity policy are deferred." }, "password": { "type": "string", "minLength": 1, "maxLength": 1024, "format": "password", "writeOnly": true } } },
+      "SelectActiveOrganizationRequest": { "type": "object", "additionalProperties": false, "required": ["organizationId"], "properties": { "organizationId": { "$ref": "#/components/schemas/OpaqueId" } } },
+      "SecurityAuditActor": { "type": "object", "additionalProperties": false, "required": ["userId"], "properties": { "userId": { "$ref": "#/components/schemas/OpaqueId" }, "membershipId": { "$ref": "#/components/schemas/OpaqueId" } } },
+      "SecurityAuditSubject": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "type": "string", "enum": ["USER", "SESSION", "ORGANIZATION", "MEMBERSHIP"] }, "id": { "$ref": "#/components/schemas/OpaqueId" } } },
+      "SecurityAuditEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["eventName", "actor", "subject", "outcome", "reasonCode", "occurredAt", "correlationId", "requestId", "source", "safeMetadata"],
+        "properties": {
+          "eventName": { "type": "string", "enum": ["auth.sign_in.succeeded", "auth.sign_in.failed", "auth.sign_out.succeeded", "auth.session.renewed", "auth.session.expired", "auth.session.revoked", "organization.context.selected", "organization.context.selection_denied", "organization.membership.access_denied"] },
+          "actor": { "oneOf": [{ "$ref": "#/components/schemas/SecurityAuditActor" }, { "type": "null" }] },
+          "subject": { "$ref": "#/components/schemas/SecurityAuditSubject" },
+          "organizationId": { "$ref": "#/components/schemas/OpaqueId" },
+          "outcome": { "type": "string", "enum": ["SUCCEEDED", "FAILED", "DENIED"] },
+          "reasonCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" },
+          "occurredAt": { "$ref": "#/components/schemas/UtcTimestamp" },
+          "correlationId": { "$ref": "#/components/schemas/CorrelationId" },
+          "requestId": { "$ref": "#/components/schemas/RequestId" },
+          "source": { "type": "string", "enum": ["WEB", "MOBILE", "API", "SYSTEM"] },
+          "safeMetadata": { "type": "object", "additionalProperties": false, "maxProperties": 0, "description": "Closed Day 6 metadata object. No public metadata keys are currently approved; later keys require a reviewed contract revision." }
+        },
+        "allOf": [{
+          "oneOf": [
+            { "properties": { "eventName": { "const": "auth.sign_in.succeeded" }, "actor": { "$ref": "#/components/schemas/SecurityAuditActor" }, "subject": { "type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": { "type": { "const": "USER" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "SUCCEEDED" }, "reasonCode": { "const": "AUTHENTICATED" } } },
+            { "properties": { "eventName": { "const": "auth.sign_in.failed" }, "actor": { "oneOf": [{ "$ref": "#/components/schemas/SecurityAuditActor" }, { "type": "null" }] }, "subject": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "const": "USER" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "FAILED" }, "reasonCode": { "enum": ["INVALID_CREDENTIALS", "RATE_LIMITED"] } } },
+            { "properties": { "eventName": { "const": "auth.sign_out.succeeded" }, "actor": { "oneOf": [{ "$ref": "#/components/schemas/SecurityAuditActor" }, { "type": "null" }] }, "subject": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "const": "SESSION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "SUCCEEDED" }, "reasonCode": { "enum": ["SESSION_REVOKED", "SESSION_ABSENT"] } } },
+            { "properties": { "eventName": { "const": "auth.session.renewed" }, "actor": { "$ref": "#/components/schemas/SecurityAuditActor" }, "subject": { "type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": { "type": { "const": "SESSION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "SUCCEEDED" }, "reasonCode": { "const": "SESSION_RENEWED" } } },
+            { "properties": { "eventName": { "const": "auth.session.expired" }, "actor": { "oneOf": [{ "$ref": "#/components/schemas/SecurityAuditActor" }, { "type": "null" }] }, "subject": { "type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": { "type": { "const": "SESSION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "FAILED" }, "reasonCode": { "const": "SESSION_EXPIRED" } } },
+            { "properties": { "eventName": { "const": "auth.session.revoked" }, "actor": { "oneOf": [{ "$ref": "#/components/schemas/SecurityAuditActor" }, { "type": "null" }] }, "subject": { "type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": { "type": { "const": "SESSION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "FAILED" }, "reasonCode": { "const": "SESSION_REVOKED" } } },
+            { "required": ["organizationId"], "properties": { "eventName": { "const": "organization.context.selected" }, "actor": { "$ref": "#/components/schemas/SecurityAuditActor" }, "subject": { "type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": { "type": { "const": "ORGANIZATION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "SUCCEEDED" }, "reasonCode": { "const": "CONTEXT_SELECTED" } } },
+            { "properties": { "eventName": { "const": "organization.context.selection_denied" }, "actor": { "$ref": "#/components/schemas/SecurityAuditActor" }, "subject": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "const": "ORGANIZATION" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "DENIED" }, "reasonCode": { "enum": ["USER_INACTIVE", "ORGANIZATION_INACTIVE", "MEMBERSHIP_INACTIVE", "RESOURCE_NOT_FOUND"] } } },
+            { "properties": { "eventName": { "const": "organization.membership.access_denied" }, "actor": { "$ref": "#/components/schemas/SecurityAuditActor" }, "subject": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "const": "MEMBERSHIP" }, "id": { "$ref": "#/components/schemas/OpaqueId" } } }, "outcome": { "const": "DENIED" }, "reasonCode": { "enum": ["MEMBERSHIP_INACTIVE", "ACTIVE_ORGANIZATION_REQUIRED", "RESOURCE_NOT_FOUND"] } } }
+          ]
+        }]
+      },
       "Page": { "type": "object", "required": ["items", "limit"], "properties": { "items": { "type": "array", "items": {} }, "cursor": { "type": "string" }, "limit": { "type": "integer", "minimum": 1 } } },
       "RequestContext": { "type": "object", "required": ["actorUserId", "activeOrganizationId", "correlationId"], "properties": { "actorUserId": { "$ref": "#/components/schemas/OpaqueId" }, "activeOrganizationId": { "$ref": "#/components/schemas/OpaqueId" }, "clientOrganizationId": { "$ref": "#/components/schemas/OpaqueId" }, "branchId": { "$ref": "#/components/schemas/OpaqueId" }, "fiscalYearId": { "$ref": "#/components/schemas/OpaqueId" }, "correlationId": { "type": "string" } } },
       "SyncEnvelope": { "type": "object", "required": ["deviceId", "operations"], "properties": { "deviceId": { "$ref": "#/components/schemas/OpaqueId" }, "operations": { "type": "array", "items": { "type": "object" } } } },

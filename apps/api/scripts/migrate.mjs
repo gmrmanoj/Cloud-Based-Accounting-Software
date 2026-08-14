@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 
+const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const configuredRoot = process.env.MIGRATIONS_ROOT?.trim();
 const migrationsRoot = configuredRoot
@@ -16,12 +17,25 @@ const lockTimeoutMs = 10_000;
 
 const delay = (milliseconds) => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 
-const loadMigrations = async () => {
+const readMigrationDirectory = async (directory, required) => {
+  try {
+    return await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      if (!required) return [];
+      throw new Error(`Required Common migration directory is missing: ${directory}.`, { cause: error });
+    }
+    throw error;
+  }
+};
+
+export const loadMigrations = async (root = migrationsRoot) => {
   const migrations = [];
   const identifiers = new Set();
   for (const domain of ["common", "practice", "accounting"]) {
-    const directory = join(migrationsRoot, domain);
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const directory = join(root, domain);
+    const entries = await readMigrationDirectory(directory, domain === "common");
+    for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".sql")) continue;
       const match = entry.name.match(migrationPattern);
       if (!match) throw new Error(`Migration filename is invalid: ${domain}/${entry.name}.`);
@@ -40,7 +54,9 @@ const loadMigrations = async () => {
     }
   }
   migrations.sort((left, right) => left.identifier.localeCompare(right.identifier) || left.path.localeCompare(right.path));
-  if (migrations.length === 0) throw new Error("Migration set is empty.");
+  if (!migrations.some((migration) => migration.path.startsWith("database/migrations/common/"))) {
+    throw new Error("Required Common migration set is empty.");
+  }
   return migrations;
 };
 
@@ -137,10 +153,12 @@ const run = async () => {
   }
 };
 
-try {
-  await run();
-} catch (error) {
-  const message = error instanceof Error ? error.message : "Unknown migration failure.";
-  process.stderr.write(`Database migration failed: ${message}\n`);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === modulePath) {
+  try {
+    await run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown migration failure.";
+    process.stderr.write(`Database migration failed: ${message}\n`);
+    process.exitCode = 1;
+  }
 }

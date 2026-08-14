@@ -1,14 +1,14 @@
 # API and Integration Contract Register
 
 - Owner: Shared contract governance with the named domain owner
-- Status: Architecture-level register; no Day 5 endpoint or service implementation
+- Status: Architecture register; Day 6 freezes Common authentication and organization-context contracts without runtime handlers
 - Version rule: Cross-domain contracts are versioned and cannot bypass the canonical owner
 
 | Contract | Accountable owner | Consumers | Direction | Class | Integration method | Tenant context | Authorization responsibility | Version status | Current implementation status | Planned task range |
 |---|---|---|---|---|---|---|---|---|---|---|
 | API liveness/readiness | Common Core | Operations | Operations → Common Core API | Query | Versioned REST API | No business data | Common Core operational policy | `v1` — active | Implemented — Day 3 | Existing Day 3 |
-| Common authentication/session | Common Core | Web, Mobile and enabled domains | Clients/domains → Common Core | Command/query | Versioned REST API | Derived from authenticated session | Common Core | Unversioned — prospective contract | Planned — not implemented | Days 6–13 |
-| Organization/membership context | Common Core | All clients and enabled domains | Clients/domains → Common Core | Query | Versioned REST API | Authoritative membership | Common Core | Unversioned — prospective contract | Planned — not implemented | Days 6–13 |
+| Common authentication/session | Common Core | Web, Mobile and enabled domains | Clients/domains → Common Core | Command/query | Versioned REST API | Derived from authenticated server session | Common Core | `v1` — contract frozen Day 6 | Contract artifacts implemented; runtime not implemented | Days 6–13 |
+| Organization/membership context | Common Core | All clients and enabled domains | Clients/domains → Common Core | Command/query | Versioned REST API | Server-resolved active membership | Common Core | `v1` — contract frozen Day 6 | Contract artifacts implemented; runtime not implemented | Days 6–13 |
 | Module entitlement evaluation | Common Core | Shared composition and enabled domains | Consumers → Common Core | Query | Configuration/API | Organization/deployment | Common Core | Unversioned — prospective contract | Planned — not implemented | Days 287–298 |
 | Accounting posting command | Accounting | Authorized Web and Mobile clients | Authorized clients → Accounting | Command | Versioned REST API | Organization/book/FY | Accounting with shared RBAC | Unversioned — prospective contract | Planned — not implemented | Days 14–91 |
 | Accounting Trial Balance snapshot | Accounting | Financial Reporting and Financial Projection | Accounting → Reporting/Projection | Immutable snapshot/query | API/immutable snapshot | Organization/book/FY/version | Accounting | Unversioned — prospective contract | Planned — not implemented | Days 14–91 |
@@ -33,6 +33,6 @@
 - Common does not depend on domain contracts. Direct Practice↔Accounting and other cross-domain database dependencies are prohibited.
 - Common Core owns shared client/legal-party identity, financial-year references, file/storage identity and metadata, and the immutable audit envelope. Accounting separately owns Accounting company configuration, accounting periods and book-close controls. Each domain separately owns the meaning and workflow of its documents and its meaningful event catalogue; those contracts are registered under that single domain owner when their parent records exist.
 - Each row names one accountable owner. Consumers, composition packages and authorization collaborators do not become co-owners.
-- Concrete Common authentication and new API contracts belong to Day 6 or their scheduled domain phase, not Day 5.
+- Common authentication, principal, membership and active-organization contracts were frozen on Day 6. Runtime Common authentication and all domain contracts remain scheduled work.
 
-No OpenAPI path, controller, handler, DTO, worker or service is created by this register.
+The Day 6 OpenAPI paths and shared TypeScript contract artifacts create no controller, handler, worker, service or runtime authorization.

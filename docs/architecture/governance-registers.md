@@ -12,7 +12,7 @@
 | Financial Projection and Scenario | Financial Projection architecture owner | Samples → assumptions → deterministic model → sensitivity approval | Boundary only | Days 122–139 |
 | OCR Company Document Preparation | Company Documents and OCR architecture owner | Template → extraction → human verification → versioned output | Boundary only | Days 192–206 |
 | Data Dictionary and Ownership | Data governance owner | Register → field-level elaboration → compatibility review | Architecture register started | All phases |
-| API and Integration Contracts | Contract governance owner | Propose → version → implement → compatibility/deprecation | Architecture register started | Day 6 onward; integration Days 263–286 |
+| API and Integration Contracts | Contract governance owner | Propose → version → implement → compatibility/deprecation | Common authentication and organization-context `v1` frozen Day 6; runtime and domain contracts deferred | Day 6 onward; integration Days 263–286 |
 | Permissions and Approval Matrix | Security architecture owner | Threat/role design → implementation → access review | Principles only | Common then each domain |
 | Audit Event Catalogue | Audit governance owner | Define → implement → retention/verification | Envelope foundation exists; domain catalogues deferred | Each domain phase |
 | Validation and Reconciliation | Validation governance owner | Rules → fixtures → automated acceptance → operational evidence | Gate identified | Accounting onward |

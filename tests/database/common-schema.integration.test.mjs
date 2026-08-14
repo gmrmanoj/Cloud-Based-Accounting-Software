@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { loadMigrations } from "../../apps/api/scripts/migrate.mjs";
 
 const composeFile = "compose.yaml";
 const project = `day4-db-it-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -699,6 +700,46 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
 } else if (process.env.DAY4_INTERRUPT_TEST_SIGNAL) {
   await runInterruptionWorker();
 } else {
+  test("migration discovery requires Common but not empty future-domain directories", async () => {
+    const root = await mkdtemp(join(tmpdir(), "migration-discovery-"));
+    const missingCommonRoot = await mkdtemp(join(tmpdir(), "migration-missing-common-"));
+    try {
+      await mkdir(join(root, "common"));
+      const commonMigration = join(root, "common/20970101T000000Z_common_discovery-probe.sql");
+      await writeFile(commonMigration, "SELECT 1;\n");
+
+      const commonOnly = await loadMigrations(root);
+      assert.deepEqual(commonOnly.map((migration) => migration.path), [
+        "database/migrations/common/20970101T000000Z_common_discovery-probe.sql"
+      ]);
+
+      await assert.rejects(
+        loadMigrations(missingCommonRoot),
+        /Required Common migration (?:directory is missing|set is empty)/
+      );
+
+      await mkdir(join(root, "practice"));
+      await writeFile(join(root, "practice/20970101T000001Z_practice_discovery-probe.sql"), "SELECT 2;\n");
+      const withPractice = await loadMigrations(root);
+      assert.deepEqual(withPractice.map((migration) => migration.path), [
+        "database/migrations/common/20970101T000000Z_common_discovery-probe.sql",
+        "database/migrations/practice/20970101T000001Z_practice_discovery-probe.sql"
+      ]);
+
+      await writeFile(join(root, "accounting"), "not a directory\n");
+      await assert.rejects(loadMigrations(root), (error) => error?.code === "ENOTDIR");
+
+      await rm(join(root, "accounting"));
+      await rm(commonMigration);
+      await assert.rejects(loadMigrations(root), /Required Common migration set is empty/);
+    } finally {
+      await Promise.all([
+        rm(root, { recursive: true, force: true }),
+        rm(missingCommonRoot, { recursive: true, force: true })
+      ]);
+    }
+  });
+
   test("child command timeout settles once with an explicit timeout classification", async () => {
     let settlementCount = 0;
     await assert.rejects(

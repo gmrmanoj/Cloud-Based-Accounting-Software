@@ -1,0 +1,66 @@
+{
+  "taskId": "day-06-common-api-auth-organization-contracts",
+  "branch": "feature/common/day-06-common-api-auth-organization-contracts",
+  "area": "common",
+  "owner": "Common Core contract governance",
+  "base": "abe12dfb2fcfce69873682f7d0627ff55b632687",
+  "permittedPaths": [
+    "changes/scopes/day-06-common-api-auth-organization-contracts.json",
+    "apps/api/scripts/migrate.mjs",
+    "openapi/v1/platform.openapi.json",
+    "packages/contracts/src/common-api.ts",
+    "packages/contracts/src/common-api-validation.ts",
+    "packages/contracts/src/index.ts",
+    "docs/architecture/common-api-authentication-organization-contracts.md",
+    "docs/architecture/api-integration-contract-register.md",
+    "docs/architecture/data-dictionary-ownership-register.md",
+    "docs/architecture/governance-registers.md",
+    "docs/architecture/traceability.md",
+    "tests/contracts/common-api.test.mjs",
+    "tests/contracts/openapi.test.mjs",
+    "tests/database/common-schema.integration.test.mjs"
+  ],
+  "crossTrack": [
+    {
+      "path": "apps/api/scripts/migrate.mjs",
+      "reason": "Makes the existing cross-domain migration runner reproducible before future Practice and Accounting migration directories contain tracked files."
+    },
+    {
+      "path": "changes/scopes/day-06-common-api-auth-organization-contracts.json",
+      "reason": "Required machine-readable declaration for this Common task branch."
+    },
+    {
+      "path": "openapi/v1/platform.openapi.json",
+      "reason": "The shared API composition contract freezes the Common authentication, principal, membership and active-organization surface without adding runtime handlers."
+    },
+    {
+      "path": "docs/architecture/**",
+      "reason": "Records the Day 6 contract decisions, deferrals, register status and requirement-to-test traceability."
+    },
+    {
+      "path": "tests/contracts/**",
+      "reason": "Provides positive and negative verification of Common public schemas, tenant invariants, error semantics and OpenAPI references."
+    },
+    {
+      "path": "tests/database/common-schema.integration.test.mjs",
+      "reason": "Verifies deterministic migration discovery without relying on untracked empty future-domain directories."
+    }
+  ],
+  "contractImpact": "additive /api/v1 Common authentication, principal, organization-membership and active-context contract freeze; no runtime implementation",
+  "migrationImpact": "none; credentials and session persistence remain a documented later runtime schema gap",
+  "compatibility": "additive",
+  "requiredReview": [
+    "repository owner",
+    "Common Core contract review",
+    "security and tenant-isolation review",
+    "OpenAPI compatibility review"
+  ],
+  "requiredTests": [
+    "pnpm scope:validate",
+    "pnpm test:contracts",
+    "pnpm openapi:validate",
+    "pnpm repository:policy",
+    "pnpm verify"
+  ],
+  "status": "active"
+}
