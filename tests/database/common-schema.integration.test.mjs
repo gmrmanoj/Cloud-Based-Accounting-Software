@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -391,6 +391,33 @@ const migrate = (environment, port, migrationsRoot) => execute(
   { context: "migration runner subprocess" }
 );
 
+const copyMigrationFixtureDirectory = async (sourceRoot, targetRoot, domain, required = false) => {
+  const source = join(sourceRoot, domain);
+  let entries;
+  try {
+    entries = await readdir(source);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      if (!required) return false;
+      throw new Error(`Required Common migration directory is missing: ${source}.`, { cause: error });
+    }
+    throw error;
+  }
+  if (entries.length === 0) {
+    if (!required) return false;
+    throw new Error("Required Common migration set is empty.");
+  }
+  await cp(source, join(targetRoot, domain), { recursive: true });
+  return true;
+};
+
+const copyMigrationFixture = async (sourceRoot, targetRoot) => {
+  await copyMigrationFixtureDirectory(sourceRoot, targetRoot, "common", true);
+  await copyMigrationFixtureDirectory(sourceRoot, targetRoot, "practice");
+  await copyMigrationFixtureDirectory(sourceRoot, targetRoot, "accounting");
+  return loadMigrations(targetRoot);
+};
+
 const psql = (environment, sql) => execute("docker", psqlCommandArguments(environment, sql), environment, 60_000, true);
 
 const query = async (environment, sql) => {
@@ -700,9 +727,17 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
 } else if (process.env.DAY4_INTERRUPT_TEST_SIGNAL) {
   await runInterruptionWorker();
 } else {
-  test("migration discovery requires Common but not empty future-domain directories", async () => {
+  test("migration discovery and fixture copying require Common but not empty future-domain directories", async () => {
     const root = await mkdtemp(join(tmpdir(), "migration-discovery-"));
     const missingCommonRoot = await mkdtemp(join(tmpdir(), "migration-missing-common-"));
+    const emptyCommonRoot = await mkdtemp(join(tmpdir(), "migration-empty-common-"));
+    const permissionRoot = await mkdtemp(join(tmpdir(), "migration-permission-"));
+    const temporaryRoots = [];
+    const makeTarget = async (prefix) => {
+      const target = await mkdtemp(join(tmpdir(), prefix));
+      temporaryRoots.push(target);
+      return target;
+    };
     try {
       await mkdir(join(root, "common"));
       const commonMigration = join(root, "common/20970101T000000Z_common_discovery-probe.sql");
@@ -713,21 +748,65 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
         "database/migrations/common/20970101T000000Z_common_discovery-probe.sql"
       ]);
 
+      const commonOnlyTarget = await makeTarget("migration-copy-common-only-");
+      const copiedCommonOnly = await copyMigrationFixture(root, commonOnlyTarget);
+      assert.deepEqual(copiedCommonOnly.map((migration) => migration.path), [
+        "database/migrations/common/20970101T000000Z_common_discovery-probe.sql"
+      ]);
+      await assert.rejects(readdir(join(commonOnlyTarget, "practice")), (error) => error?.code === "ENOENT");
+      await assert.rejects(readdir(join(commonOnlyTarget, "accounting")), (error) => error?.code === "ENOENT");
+
       await assert.rejects(
         loadMigrations(missingCommonRoot),
         /Required Common migration (?:directory is missing|set is empty)/
       );
+      await assert.rejects(
+        copyMigrationFixture(missingCommonRoot, await makeTarget("migration-copy-missing-common-")),
+        /Required Common migration directory is missing/
+      );
+
+      await mkdir(join(emptyCommonRoot, "common"));
+      await assert.rejects(
+        copyMigrationFixture(emptyCommonRoot, await makeTarget("migration-copy-empty-common-")),
+        /Required Common migration set is empty/
+      );
 
       await mkdir(join(root, "practice"));
       await writeFile(join(root, "practice/20970101T000001Z_practice_discovery-probe.sql"), "SELECT 2;\n");
-      const withPractice = await loadMigrations(root);
-      assert.deepEqual(withPractice.map((migration) => migration.path), [
+      await mkdir(join(root, "accounting"));
+      await writeFile(join(root, "accounting/20970101T000002Z_accounting_discovery-probe.sql"), "SELECT 3;\n");
+      const withOptionalDomains = await copyMigrationFixture(root, await makeTarget("migration-copy-all-domains-"));
+      assert.deepEqual(withOptionalDomains.map((migration) => migration.path), [
         "database/migrations/common/20970101T000000Z_common_discovery-probe.sql",
-        "database/migrations/practice/20970101T000001Z_practice_discovery-probe.sql"
+        "database/migrations/practice/20970101T000001Z_practice_discovery-probe.sql",
+        "database/migrations/accounting/20970101T000002Z_accounting_discovery-probe.sql"
       ]);
 
+      await rm(join(root, "accounting"), { recursive: true });
       await writeFile(join(root, "accounting"), "not a directory\n");
       await assert.rejects(loadMigrations(root), (error) => error?.code === "ENOTDIR");
+      await assert.rejects(
+        copyMigrationFixture(root, await makeTarget("migration-copy-enotdir-")),
+        (error) => error?.code === "ENOTDIR"
+      );
+
+      await mkdir(join(permissionRoot, "common"));
+      await mkdir(join(permissionRoot, "practice"));
+      await writeFile(join(permissionRoot, "common/20970101T000000Z_common_permission-probe.sql"), "SELECT 1;\n");
+      await writeFile(join(permissionRoot, "practice/20970101T000001Z_practice_permission-probe.sql"), "SELECT 2;\n");
+      await chmod(join(permissionRoot, "practice"), 0o000);
+      let permissionDenied = false;
+      try {
+        await copyMigrationFixture(permissionRoot, await makeTarget("migration-copy-permission-"));
+      } catch (error) {
+        if (error?.code === "EACCES" || error?.code === "EPERM") permissionDenied = true;
+        else throw error;
+      } finally {
+        await chmod(join(permissionRoot, "practice"), 0o700);
+      }
+      if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+        assert.equal(permissionDenied, true, "Optional migration-directory permission failure was not propagated.");
+      }
 
       await rm(join(root, "accounting"));
       await rm(commonMigration);
@@ -735,7 +814,10 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
     } finally {
       await Promise.all([
         rm(root, { recursive: true, force: true }),
-        rm(missingCommonRoot, { recursive: true, force: true })
+        rm(missingCommonRoot, { recursive: true, force: true }),
+        rm(emptyCommonRoot, { recursive: true, force: true }),
+        rm(permissionRoot, { recursive: true, force: true }),
+        ...temporaryRoots.map((target) => rm(target, { recursive: true, force: true }))
       ]);
     }
   });
@@ -1154,9 +1236,7 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       assert.equal((await lockHolder.completed).status, 0, "Advisory-lock fixture failed to release its lock.");
 
       temporaryMigrations = await mkdtemp(join(tmpdir(), "day4-migrations-"));
-      for (const domain of ["common", "practice", "accounting"]) {
-        await cp(join("database/migrations", domain), join(temporaryMigrations, domain), { recursive: true });
-      }
+      await copyMigrationFixture("database/migrations", temporaryMigrations);
       const lastMigration = join(temporaryMigrations, "common/20260810T134533Z_common_create-events-notifications-audit.sql");
       await appendFile(lastMigration, "\n-- deliberate checksum-change fixture\n");
       const changedChecksum = await migrate(environment, port, temporaryMigrations);
