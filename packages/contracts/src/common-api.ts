@@ -1,4 +1,4 @@
-/** Day 6 Common API contracts. Runtime authentication and authorization are deliberately out of scope. */
+/** Common API contracts frozen on Day 6 and implemented by revised WP-001. */
 
 export type Uuid = string;
 export type IsoUtcTimestamp = string;
@@ -97,7 +97,8 @@ export const PROBLEM_CODES_BY_STATUS = {
   404: ["RESOURCE_NOT_FOUND"],
   409: ["STATE_CONFLICT"],
   422: ["VALIDATION_FAILED"],
-  429: ["RATE_LIMITED"]
+  429: ["RATE_LIMITED"],
+  500: ["INTERNAL_ERROR"]
 } as const;
 
 export type ProblemStatus = keyof typeof PROBLEM_CODES_BY_STATUS;
@@ -278,11 +279,36 @@ export const SESSION_COOKIE_CONTRACT = {
 } as const;
 
 export const CSRF_HEADER_NAME = "X-CSRF-Token" as const;
+export const CSRF_BOOTSTRAP_PATH = "/api/v1/auth/csrf" as const;
 export const CSRF_PROOF_CONTRACT = {
   signed: true,
   boundedLifetime: true,
   sessionIndependent: true,
   obtainedFromSameOriginBootstrap: true,
   validatedWhenSessionAbsent: true,
-  runtimeIssuanceDeferred: true
+  defaultLifetimeSeconds: 900,
+  maximumLifetimeSeconds: 1800,
+  randomBits: 256,
+  responseHeader: CSRF_HEADER_NAME,
+  responseBodyExcluded: true,
+  runtimeIssuanceDeferred: false
+} as const;
+
+export const SESSION_RUNTIME_POLICY = {
+  tokenBits: 256,
+  digestOnlyStorage: true,
+  idleLifetimeSeconds: 1800,
+  absoluteLifetimeSeconds: 28800,
+  maximumActiveWebSessions: 5,
+  absoluteLifetimeExtendedOnRenewal: false,
+  initialActiveOrganization: null
+} as const;
+
+export const AUTHENTICATION_THROTTLE_POLICY = {
+  identifierFailures: 10,
+  sourceFailures: 50,
+  windowSeconds: 900,
+  cooldownSeconds: 900,
+  databaseBacked: true,
+  rawKeysStored: false
 } as const;

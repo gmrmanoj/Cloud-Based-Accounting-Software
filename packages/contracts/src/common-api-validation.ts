@@ -27,7 +27,7 @@ const RAW_LOGIN_IDENTIFIER_PATTERN = /^(?=.*\S).+$/u;
 const PROHIBITED_LOGIN_IDENTIFIER_CHARACTER_PATTERN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 const PROHIBITED_PUBLIC_FIELD_PATTERN =
   /(?:password|passwordhash|permissions?|access.?token|refresh.?token|session.?token|cookie|secret|credential|recovery.?token|storage.?key|login.?identifier|username|email)/i;
-const PROBLEM_STATUSES = [400, 401, 403, 404, 409, 422, 429] as const;
+const PROBLEM_STATUSES = [400, 401, 403, 404, 409, 422, 429, 500] as const;
 const MAX_PUBLIC_INSPECTION_DEPTH = 16;
 const MAX_PUBLIC_INSPECTION_NODES = 256;
 const MAX_PUBLIC_INSPECTION_PROPERTIES = 1_024;

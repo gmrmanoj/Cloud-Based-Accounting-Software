@@ -2,11 +2,23 @@ import assert from "node:assert/strict";
 import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { Pool } from "../../apps/api/node_modules/pg/esm/index.mjs";
 import { loadMigrations } from "../../apps/api/scripts/migrate.mjs";
+import {
+  createCommonAuthenticationRouter,
+  createPostgresCommonDatabase
+} from "../../apps/api/src/common-auth-routes.ts";
+import {
+  CommonAuthenticationService,
+  digestSessionToken,
+  hashPassword,
+  pseudonymizeThrottleKey
+} from "../../packages/common/src/index.ts";
 
 const composeFile = "compose.yaml";
 const project = `day4-db-it-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -973,6 +985,9 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
     const environment = createEnvironment();
     const signalCleanup = installSignalCleanup(environment);
     let temporaryMigrations;
+    let wp001Pool;
+    let wp001Router;
+    let wp001HttpServer;
     let primaryFailure;
     let cleanupFailure;
     try {
@@ -984,24 +999,33 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
         assertCommandSucceeded(result, `Concurrent migration runner ${index + 1}`);
       }
       assert.deepEqual(
-        concurrentMigrations.map((result) => /4 known, (\d+) applied/.exec(result.stdout)?.[1]).sort(),
-        ["0", "4"],
+        concurrentMigrations.map((result) => /5 known, (\d+) applied/.exec(result.stdout)?.[1]).sort(),
+        ["0", "5"],
         "Concurrent migration runners did not serialize into one application and one no-op."
       );
       const noOpMigration = await migrate(environment, port);
       assertCommandSucceeded(noOpMigration, "Migration no-op verification");
-      assert.match(noOpMigration.stdout, /4 known, 0 applied/);
+      assert.match(noOpMigration.stdout, /5 known, 0 applied/);
 
       assert.equal(await query(environment, "SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM information_schema.schemata WHERE schema_name IN ('common','practice','accounting');"), "accounting,common,practice");
       assert.equal(await query(environment, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';"), "0");
       assert.equal(await query(environment, "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('practice','accounting');"), "0");
-      assert.equal(await query(environment, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'common' AND table_type = 'BASE TABLE';"), "26");
+      assert.equal(await query(environment, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'common' AND table_type = 'BASE TABLE';"), "29");
       assert.equal(await query(environment, `
         SELECT count(*)
         FROM information_schema.tables AS table_record
         WHERE table_record.table_schema = 'common'
           AND table_record.table_type = 'BASE TABLE'
-          AND table_record.table_name NOT IN ('schema_migrations', 'organizations', 'users', 'permission_catalog')
+          AND table_record.table_name NOT IN (
+            'schema_migrations',
+            'organizations',
+            'users',
+            'permission_catalog',
+            'user_credentials',
+            'sessions',
+            'authentication_throttles',
+            'audit_events'
+          )
           AND NOT EXISTS (
             SELECT 1
             FROM information_schema.columns AS column_record
@@ -1034,12 +1058,967 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
           );
       `), "0");
       const ledgerBefore = await query(environment, "SELECT string_agg(migration_id, ',' ORDER BY migration_id) FROM common.schema_migrations;");
-      assert.equal(ledgerBefore.split(",").length, 4);
+      assert.equal(ledgerBefore.split(",").length, 5);
 
       await query(environment, seedSql);
       assert.equal(await query(environment, "SELECT count(*) FROM common.organizations;"), "2");
       assert.equal(await query(environment, "SELECT count(*) FROM common.staff_profiles;"), "2");
       assert.equal(await query(environment, "SELECT count(*) FROM common.document_versions;"), "3");
+
+      await query(environment, `
+        INSERT INTO common.user_credentials (
+          id, user_id, normalized_login_identifier, password_algorithm, password_algorithm_version,
+          password_salt, password_tag, password_memory_kib, password_passes,
+          password_parallelism, password_tag_length, password_changed_at
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000401',
+          '00000000-0000-7000-8000-0000000000c1',
+          'active.user@example.test', 'ARGON2ID', 19,
+          decode(repeat('11', 16), 'hex'), decode(repeat('22', 32), 'hex'),
+          19456, 2, 1, 32, CURRENT_TIMESTAMP
+        );
+        INSERT INTO common.sessions (
+          id, user_id, token_digest, authenticated_at, issued_at, last_seen_at,
+          idle_expires_at, absolute_expires_at, active_organization_id,
+          active_membership_id, active_organization_selected_at
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000402',
+          '00000000-0000-7000-8000-0000000000c1',
+          decode(repeat('33', 32), 'hex'),
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:00:00Z',
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:30:00Z',
+          TIMESTAMPTZ '2026-08-15 08:00:00Z',
+          '00000000-0000-7000-8000-0000000000a1',
+          '00000000-0000-7000-8000-0000000000d1',
+          TIMESTAMPTZ '2026-08-15 00:00:00Z'
+        );
+        INSERT INTO common.audit_events (
+          id, organization_id, actor_user_id, action, outcome, correlation_id,
+          request_id, reason_code, source, target_domain, target_type, target_id
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000403', NULL, NULL,
+          'auth.sign_in.failed', 'FAILURE', 'wp001-correlation', 'wp001-request',
+          'INVALID_CREDENTIALS', 'WEB', 'COMMON', 'user', NULL
+        );
+      `);
+      assert.equal(await query(environment, "SELECT normalized_login_identifier FROM common.user_credentials WHERE id = '00000000-0000-7000-8000-000000000401';"), "active.user@example.test");
+      assert.equal(await query(environment, "SELECT encode(token_digest, 'hex') = repeat('33', 32) FROM common.sessions WHERE id = '00000000-0000-7000-8000-000000000402';"), "t");
+      assert.equal(await query(environment, "SELECT organization_id IS NULL AND source_metadata = '{}'::jsonb FROM common.audit_events WHERE id = '00000000-0000-7000-8000-000000000403';"), "t");
+
+      const credentialInsert = (id, userId, identifier, status = "ACTIVE", memory = 19_456) => `
+        INSERT INTO common.user_credentials (
+          id, user_id, normalized_login_identifier, status, password_algorithm,
+          password_algorithm_version, password_salt, password_tag, password_memory_kib,
+          password_passes, password_parallelism, password_tag_length, password_changed_at
+        ) VALUES (
+          '${id}', '${userId}', '${identifier}', '${status}', 'ARGON2ID', 19,
+          decode(repeat('44', 16), 'hex'), decode(repeat('55', 32), 'hex'),
+          ${memory}, 2, 1, 32, CURRENT_TIMESTAMP
+        );`;
+      await expectSqlFailure(
+        environment,
+        credentialInsert("00000000-0000-7000-8000-000000000404", "00000000-0000-7000-8000-0000000000c2", "active.user@example.test", "ARCHIVED"),
+        "Credential identifier uniqueness across states"
+      );
+      await expectSqlFailure(
+        environment,
+        credentialInsert("00000000-0000-7000-8000-000000000405", "00000000-0000-7000-8000-0000000000c2", "weak.user@example.test", "ACTIVE", 19455),
+        "Credential Argon2id minimum"
+      );
+      await expectSqlFailure(environment, "UPDATE common.user_credentials SET normalized_login_identifier = 'changed@example.test' WHERE id = '00000000-0000-7000-8000-000000000401';", "Credential identifier immutability");
+      await expectSqlFailure(environment, "UPDATE common.user_credentials SET user_id = '00000000-0000-7000-8000-0000000000c2' WHERE id = '00000000-0000-7000-8000-000000000401';", "Credential user immutability");
+      await expectSqlFailure(environment, "DELETE FROM common.user_credentials WHERE id = '00000000-0000-7000-8000-000000000401';", "Ordinary credential deletion");
+      await expectSqlFailure(environment, `
+        INSERT INTO common.sessions (
+          id, user_id, token_digest, authenticated_at, issued_at, last_seen_at,
+          idle_expires_at, absolute_expires_at
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000406',
+          '00000000-0000-7000-8000-0000000000c1', decode(repeat('66', 32), 'hex'),
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:00:00Z',
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:31:00Z',
+          TIMESTAMPTZ '2026-08-15 08:00:00Z'
+        );`, "Session idle maximum");
+      await expectSqlFailure(environment, `
+        INSERT INTO common.sessions (
+          id, user_id, token_digest, authenticated_at, issued_at, last_seen_at,
+          idle_expires_at, absolute_expires_at, active_organization_id,
+          active_membership_id, active_organization_selected_at
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000407',
+          '00000000-0000-7000-8000-0000000000c1', decode(repeat('77', 32), 'hex'),
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:00:00Z',
+          TIMESTAMPTZ '2026-08-15 00:00:00Z', TIMESTAMPTZ '2026-08-15 00:30:00Z',
+          TIMESTAMPTZ '2026-08-15 08:00:00Z',
+          '00000000-0000-7000-8000-0000000000a1',
+          '00000000-0000-7000-8000-0000000000d2',
+          TIMESTAMPTZ '2026-08-15 00:00:00Z'
+        );`, "Cross-tenant session membership");
+      await expectSqlFailure(environment, `
+        INSERT INTO common.audit_events (
+          id, organization_id, action, outcome, correlation_id, request_id,
+          reason_code, source, target_domain, target_type, source_metadata
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000408', NULL, 'auth.sign_in.failed',
+          'FAILURE', 'wp001-secret-correlation', 'wp001-secret-request',
+          'INVALID_CREDENTIALS', 'WEB', 'COMMON', 'user',
+          '{"loginIdentifier":"hidden@example.test"}'::jsonb
+        );`, "Authentication audit secret metadata");
+      await expectSqlFailure(environment, `
+        INSERT INTO common.audit_events (
+          id, organization_id, action, outcome, correlation_id, request_id,
+          reason_code, source, target_domain, target_type
+        ) VALUES (
+          '00000000-0000-7000-8000-000000000409', NULL, 'auth.sign_in.failed',
+          'FAILURE', 'wp001-reason-correlation', 'wp001-reason-request',
+          'SESSION_REVOKED', 'WEB', 'COMMON', 'user'
+        );`, "Authentication audit reason pairing");
+
+      const throttleDigest = "decode(repeat('88', 32), 'hex')";
+      const throttleAttempts = await Promise.all(Array.from({ length: 10 }, (_, index) => query(
+        environment,
+        `SELECT limited FROM common.register_authentication_failure(
+          '00000000-0000-7000-8000-${String(500 + index).padStart(12, "0")}',
+          'IDENTIFIER', ${throttleDigest}, 10
+        );`
+      )));
+      assert.equal(throttleAttempts.filter((value) => value === "t").length, 1, "Exactly the threshold attempt must start cooldown.");
+      assert.equal(await query(environment, `SELECT failure_count FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = ${throttleDigest};`), "10");
+      assert.equal(await query(environment, `SELECT cooldown_until > CURRENT_TIMESTAMP FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = ${throttleDigest};`), "t");
+
+      await query(environment, `
+        DELETE FROM common.authentication_throttles;
+        DELETE FROM common.sessions WHERE id = '00000000-0000-7000-8000-000000000402';
+        INSERT INTO common.organizations (id, code, legal_name, display_name) VALUES
+          ('00000000-0000-7000-8000-0000000000a3', 'second-active', 'Second Active Test Organization', 'Second Active'),
+          ('00000000-0000-7000-8000-0000000000a4', 'inactive-org', 'Inactive Test Organization', 'Inactive Organization'),
+          ('00000000-0000-7000-8000-0000000000a5', 'invited-org', 'Invited Test Organization', 'Invited Organization'),
+          ('00000000-0000-7000-8000-0000000000a6', 'suspended-org', 'Suspended Test Organization', 'Suspended Organization'),
+          ('00000000-0000-7000-8000-0000000000a7', 'ended-org', 'Ended Test Organization', 'Ended Organization');
+        UPDATE common.organizations SET status = 'INACTIVE'
+        WHERE id = '00000000-0000-7000-8000-0000000000a4';
+        INSERT INTO common.users (id, identity_provider, identity_subject, display_name, status) VALUES
+          ('00000000-0000-7000-8000-0000000000c3', 'wp001-test', 'disabled-user', 'Disabled Test User', 'DISABLED');
+        INSERT INTO common.memberships (id, organization_id, user_id, status, joined_on, ended_on) VALUES
+          ('00000000-0000-7000-8000-0000000000d3', '00000000-0000-7000-8000-0000000000a3', '00000000-0000-7000-8000-0000000000c1', 'ACTIVE', DATE '2026-01-01', NULL),
+          ('00000000-0000-7000-8000-0000000000d4', '00000000-0000-7000-8000-0000000000a4', '00000000-0000-7000-8000-0000000000c1', 'ACTIVE', DATE '2026-01-01', NULL),
+          ('00000000-0000-7000-8000-0000000000d6', '00000000-0000-7000-8000-0000000000a5', '00000000-0000-7000-8000-0000000000c1', 'INVITED', DATE '2026-01-01', NULL),
+          ('00000000-0000-7000-8000-0000000000d7', '00000000-0000-7000-8000-0000000000a6', '00000000-0000-7000-8000-0000000000c1', 'SUSPENDED', DATE '2026-01-01', NULL),
+          ('00000000-0000-7000-8000-0000000000d8', '00000000-0000-7000-8000-0000000000a7', '00000000-0000-7000-8000-0000000000c1', 'ENDED', DATE '2026-01-01', DATE '2026-08-01');
+      `);
+
+      wp001Pool = new Pool({
+        connectionString: migrationEnvironment(environment, port).DATABASE_URL,
+        connectionTimeoutMillis: 5_000
+      });
+      const database = createPostgresCommonDatabase(wp001Pool);
+      const password = "WP-001 Unicode café passphrase";
+      const storedPassword = await hashPassword(password);
+      const disabledStoredPassword = await hashPassword(password);
+      assert.equal(
+        Buffer.from(storedPassword.salt).equals(Buffer.from(disabledStoredPassword.salt)),
+        false,
+        "Test credential fixture reused an Argon2id salt."
+      );
+      await wp001Pool.query(
+        `UPDATE common.user_credentials
+         SET password_salt = $2::bytea,
+             password_tag = $3::bytea,
+             password_memory_kib = $4,
+             password_passes = $5,
+             password_parallelism = $6,
+             password_tag_length = $7
+         WHERE id = $1::uuid`,
+        [
+          "00000000-0000-7000-8000-000000000401",
+          Buffer.from(disabledStoredPassword.salt),
+          Buffer.from(disabledStoredPassword.tag),
+          disabledStoredPassword.memoryKiB,
+          disabledStoredPassword.passes,
+          disabledStoredPassword.parallelism,
+          disabledStoredPassword.tagLength
+        ]
+      );
+      await wp001Pool.query(
+        `INSERT INTO common.user_credentials (
+           id, user_id, normalized_login_identifier, password_algorithm,
+           password_algorithm_version, password_salt, password_tag,
+           password_memory_kib, password_passes, password_parallelism,
+           password_tag_length, password_changed_at
+         ) VALUES (
+           '00000000-0000-7000-8000-000000000410',
+           '00000000-0000-7000-8000-0000000000c3',
+           'disabled.user@example.test', 'ARGON2ID', 19,
+           $1::bytea, $2::bytea, $3, $4, $5, $6, CURRENT_TIMESTAMP
+         )`,
+        [
+          Buffer.from(storedPassword.salt),
+          Buffer.from(storedPassword.tag),
+          storedPassword.memoryKiB,
+          storedPassword.passes,
+          storedPassword.parallelism,
+          storedPassword.tagLength
+        ]
+      );
+      const service = await CommonAuthenticationService.create({
+        database,
+        throttleHmacKey: Buffer.alloc(32, 0x61),
+        passwordPolicy: { ...storedPassword, memoryKiB: storedPassword.memoryKiB + 1 },
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      const evidenceAt = (timestamp, suffix, source = "WEB") => ({
+        requestId: `wp001-request-${suffix}`,
+        correlationId: `wp001-correlation-${suffix}`,
+        referenceTime: new Date(timestamp),
+        source
+      });
+
+      const raceConnectionString = migrationEnvironment(environment, port).DATABASE_URL;
+      const raceThrottleKey = Buffer.alloc(32, 0x64);
+      const raceIdentifier = "active.user@example.test";
+      const raceSource = "198.51.100.64";
+      const raceIdentifierDigest = pseudonymizeThrottleKey(raceThrottleKey, "IDENTIFIER", raceIdentifier);
+      for (let index = 0; index < 9; index += 1) {
+        await wp001Pool.query(
+          `SELECT limited FROM common.register_authentication_failure(
+             $1::uuid, 'IDENTIFIER', $2::bytea, 10
+           )`,
+          [`00000000-0000-7000-8000-${String(640 + index).padStart(12, "0")}`, raceIdentifierDigest]
+        );
+      }
+      const blockerPool = new Pool({
+        connectionString: raceConnectionString,
+        application_name: "wp001-race-blocker",
+        max: 1
+      });
+      const invalidRacePool = new Pool({
+        connectionString: raceConnectionString,
+        application_name: "wp001-race-invalid",
+        max: 1
+      });
+      const correctRacePool = new Pool({
+        connectionString: raceConnectionString,
+        application_name: "wp001-race-correct",
+        max: 1
+      });
+      const invalidRaceService = await CommonAuthenticationService.create({
+        database: createPostgresCommonDatabase(invalidRacePool),
+        throttleHmacKey: raceThrottleKey,
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      const correctRaceService = await CommonAuthenticationService.create({
+        database: createPostgresCommonDatabase(correctRacePool),
+        throttleHmacKey: raceThrottleKey,
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      const blocker = await blockerPool.connect();
+      const capture = (operation) => operation.then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason })
+      );
+      let invalidRace;
+      let correctRace;
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(
+          "SELECT id FROM common.user_credentials WHERE normalized_login_identifier = $1 FOR UPDATE",
+          [raceIdentifier]
+        );
+        invalidRace = capture(invalidRaceService.signIn({
+          credentials: { loginIdentifier: raceIdentifier, password: "invalid threshold credential" },
+          sourceAddress: raceSource,
+          evidence: evidenceAt("2026-08-15T00:50:00.000Z", "race-invalid")
+        }));
+        await waitForSessionWaitEvent(environment, "wp001-race-invalid", "Lock");
+        correctRace = capture(correctRaceService.signIn({
+          credentials: { loginIdentifier: raceIdentifier, password },
+          sourceAddress: raceSource,
+          evidence: evidenceAt("2026-08-15T00:50:01.000Z", "race-correct")
+        }));
+        await waitForSessionWaitEvent(environment, "wp001-race-correct", "Lock");
+        await blocker.query("COMMIT");
+        const invalidOutcome = await invalidRace;
+        const correctOutcome = await correctRace;
+        assert.deepEqual(
+          { status: invalidOutcome.status, httpStatus: invalidOutcome.reason?.status, code: invalidOutcome.reason?.code },
+          { status: "rejected", httpStatus: 429, code: "RATE_LIMITED" }
+        );
+        assert.deepEqual(
+          { status: correctOutcome.status, httpStatus: correctOutcome.reason?.status, code: correctOutcome.reason?.code },
+          { status: "rejected", httpStatus: 429, code: "RATE_LIMITED" },
+          "A correct candidate created a session after the competing transaction established cooldown."
+        );
+        assert.equal(
+          await query(environment, "SELECT count(*) FROM common.sessions WHERE user_id = '00000000-0000-7000-8000-0000000000c1';"),
+          "0",
+          "The throttled correct candidate persisted a session."
+        );
+      } finally {
+        await blocker.query("ROLLBACK").catch(() => undefined);
+        blocker.release();
+        await Promise.all([blockerPool.end(), invalidRacePool.end(), correctRacePool.end()]);
+      }
+      await wp001Pool.query("DELETE FROM common.authentication_throttles");
+
+      const firstSignIn = await service.signIn({
+        credentials: { loginIdentifier: "active.user@example.test", password },
+        sourceAddress: "198.51.100.10",
+        evidence: evidenceAt("2026-08-15T01:00:00.000Z", "sign-in")
+      });
+      await assert.rejects(
+        service.signIn({
+          credentials: { loginIdentifier: "disabled.user@example.test", password },
+          sourceAddress: "198.51.100.11",
+          evidence: evidenceAt("2026-08-15T01:00:30.000Z", "disabled-user")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      assert.equal(firstSignIn.principal.activeOrganization, null, "Sign-in selected an organization implicitly.");
+      assert.deepEqual(
+        firstSignIn.principal.eligibleMemberships.map((membership) => membership.organization.code),
+        ["dummy-practice", "second-active"]
+      );
+      assert.equal(await query(environment, "SELECT password_memory_kib FROM common.user_credentials WHERE id = '00000000-0000-7000-8000-000000000401';"), String(storedPassword.memoryKiB + 1));
+      assert.equal(await query(environment, `SELECT count(*) FROM common.sessions WHERE token_digest = decode('${digestSessionToken(firstSignIn.sessionToken).toString("hex")}', 'hex');`), "1");
+      assert.equal(await query(environment, `SELECT count(*) FROM common.sessions WHERE encode(token_digest, 'base64') LIKE '%' || '${firstSignIn.sessionToken}' || '%';`), "0");
+
+      await assert.rejects(
+        service.tenantContext(firstSignIn.sessionToken, evidenceAt("2026-08-15T01:01:00.000Z", "missing-context")),
+        { status: 403, code: "ACTIVE_ORGANIZATION_REQUIRED" }
+      );
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'organization.membership.access_denied' AND reason_code = 'ACTIVE_ORGANIZATION_REQUIRED' AND organization_id IS NULL;"), "1");
+      await assert.rejects(
+        service.selectActiveOrganization(
+          firstSignIn.sessionToken,
+          "00000000-0000-7000-8000-0000000000a2",
+          evidenceAt("2026-08-15T01:02:00.000Z", "outsider")
+        ),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+      await assert.rejects(
+        service.selectActiveOrganization(
+          firstSignIn.sessionToken,
+          "00000000-0000-7000-8000-0000000000a4",
+          evidenceAt("2026-08-15T01:02:10.000Z", "organization-inactive")
+        ),
+        { status: 403, code: "ORGANIZATION_INACTIVE" }
+      );
+      await assert.rejects(
+        service.selectActiveOrganization(
+          firstSignIn.sessionToken,
+          "00000000-0000-7000-8000-0000000000a6",
+          evidenceAt("2026-08-15T01:02:20.000Z", "membership-suspended")
+        ),
+        { status: 403, code: "MEMBERSHIP_INACTIVE" }
+      );
+      const selected = await service.selectActiveOrganization(
+        firstSignIn.sessionToken,
+        "00000000-0000-7000-8000-0000000000a3",
+        evidenceAt("2026-08-15T01:03:00.000Z", "select")
+      );
+      assert.equal(selected.principal.activeOrganization.organizationId, "00000000-0000-7000-8000-0000000000a3");
+      await assert.rejects(
+        service.currentPrincipal(firstSignIn.sessionToken, evidenceAt("2026-08-15T01:04:00.000Z", "replaced")),
+        { status: 401, code: "SESSION_REVOKED" }
+      );
+      const trustedContext = await service.tenantContext(
+        selected.sessionToken,
+        evidenceAt("2026-08-15T01:05:00.000Z", "tenant")
+      );
+      assert.deepEqual({
+        userId: trustedContext.authenticatedUserId,
+        organizationId: trustedContext.activeOrganizationId,
+        membershipId: trustedContext.actingMembershipId
+      }, {
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: "00000000-0000-7000-8000-0000000000a3",
+        membershipId: "00000000-0000-7000-8000-0000000000d3"
+      });
+      await wp001Pool.query("UPDATE common.memberships SET status = 'SUSPENDED' WHERE id = '00000000-0000-7000-8000-0000000000d3'");
+      await assert.rejects(
+        service.tenantContext(selected.sessionToken, evidenceAt("2026-08-15T01:06:00.000Z", "membership-inactive")),
+        { status: 403, code: "MEMBERSHIP_INACTIVE" }
+      );
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'organization.membership.access_denied' AND reason_code = 'MEMBERSHIP_INACTIVE' AND organization_id = '00000000-0000-7000-8000-0000000000a3';"), "1");
+      await wp001Pool.query("UPDATE common.memberships SET status = 'ACTIVE' WHERE id = '00000000-0000-7000-8000-0000000000d3'");
+
+      const renewed = await service.renewSession(
+        selected.sessionToken,
+        evidenceAt("2026-08-15T01:07:00.000Z", "renew")
+      );
+      await assert.rejects(
+        service.currentPrincipal(selected.sessionToken, evidenceAt("2026-08-15T01:08:00.000Z", "renewed-old")),
+        { status: 401, code: "SESSION_REVOKED" }
+      );
+      assert.equal(await query(environment, `
+        SELECT count(DISTINCT absolute_expires_at)
+        FROM common.sessions
+        WHERE user_id = '00000000-0000-7000-8000-0000000000c1';
+      `), "1", "Session renewal changed the original absolute expiry.");
+      await wp001Pool.query("UPDATE common.users SET status = 'DISABLED' WHERE id = '00000000-0000-7000-8000-0000000000c1'");
+      const inactiveSessionBefore = await wp001Pool.query(
+        "SELECT id::text, status, encode(token_digest, 'hex') AS token_digest FROM common.sessions WHERE token_digest = $1::bytea",
+        [digestSessionToken(renewed.sessionToken)]
+      );
+      await assert.rejects(
+        service.selectActiveOrganization(
+          renewed.sessionToken,
+          "00000000-0000-7000-8000-00000000ffff",
+          evidenceAt("2026-08-15T01:08:30.000Z", "selection-user-inactive")
+        ),
+        { status: 403, code: "USER_INACTIVE" }
+      );
+      const inactiveSelectionAudit = await wp001Pool.query(
+        `SELECT
+           organization_id,
+           actor_user_id::text AS actor_user_id,
+           outcome,
+           reason_code,
+           target_id,
+           change_summary,
+           source_metadata
+         FROM common.audit_events
+         WHERE request_id = 'wp001-request-selection-user-inactive'`
+      );
+      assert.deepEqual(inactiveSelectionAudit.rows, [{
+        organization_id: null,
+        actor_user_id: "00000000-0000-7000-8000-0000000000c1",
+        outcome: "DENIED",
+        reason_code: "USER_INACTIVE",
+        target_id: null,
+        change_summary: {},
+        source_metadata: {}
+      }]);
+      const inactiveSessionAfter = await wp001Pool.query(
+        "SELECT id::text, status, encode(token_digest, 'hex') AS token_digest FROM common.sessions WHERE token_digest = $1::bytea",
+        [digestSessionToken(renewed.sessionToken)]
+      );
+      assert.deepEqual(inactiveSessionAfter.rows, inactiveSessionBefore.rows, "Inactive selection rotated or changed the session.");
+      await assert.rejects(
+        service.currentPrincipal(renewed.sessionToken, evidenceAt("2026-08-15T01:09:00.000Z", "user-inactive")),
+        { status: 403, code: "USER_INACTIVE" }
+      );
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE request_id = 'wp001-request-user-inactive' AND action = 'organization.context.selection_denied';"), "0", "An unrelated protected route emitted an organization-selection event.");
+      await wp001Pool.query("UPDATE common.users SET status = 'ACTIVE' WHERE id = '00000000-0000-7000-8000-0000000000c1'");
+      await wp001Pool.query("UPDATE common.user_credentials SET status = 'DISABLED', disabled_at = CURRENT_TIMESTAMP WHERE id = '00000000-0000-7000-8000-000000000401'");
+      await assert.rejects(
+        service.signIn({
+          credentials: { loginIdentifier: "active.user@example.test", password },
+          sourceAddress: "198.51.100.18",
+          evidence: evidenceAt("2026-08-15T01:10:00.000Z", "credential-disabled")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      await wp001Pool.query("UPDATE common.user_credentials SET status = 'ACTIVE', disabled_at = NULL WHERE id = '00000000-0000-7000-8000-000000000401'");
+      await assert.rejects(
+        service.currentPrincipal(renewed.sessionToken, evidenceAt("2026-08-15T01:38:00.000Z", "expired")),
+        { status: 401, code: "SESSION_EXPIRED" }
+      );
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE token_digest = decode('${digestSessionToken(renewed.sessionToken).toString("hex")}', 'hex');`), "EXPIRED");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'auth.session.expired' AND reason_code = 'SESSION_EXPIRED';"), "1");
+
+      const parallelSessions = await Promise.all(Array.from({ length: 6 }, (_, index) => service.signIn({
+        credentials: { loginIdentifier: "active.user@example.test", password },
+        sourceAddress: `198.51.100.${20 + index}`,
+        evidence: evidenceAt(`2026-08-15T01:${String(10 + index).padStart(2, "0")}:00.000Z`, `parallel-${index}`)
+      })));
+      assert.equal(await query(environment, "SELECT count(*) FROM common.sessions WHERE user_id = '00000000-0000-7000-8000-0000000000c1' AND status = 'ACTIVE';"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'auth.session.revoked' AND reason_code = 'SESSION_REVOKED';"), "1");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.audit_events WHERE action LIKE 'auth.%' AND (change_summary <> '{}'::jsonb OR source_metadata <> '{}'::jsonb);"), "0");
+      const activeIdentifierDigest = pseudonymizeThrottleKey(
+        Buffer.alloc(32, 0x61),
+        "IDENTIFIER",
+        "active.user@example.test"
+      );
+      assert.equal(await query(environment, `SELECT count(*) FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = decode('${activeIdentifierDigest.toString("hex")}', 'hex');`), "0", "Successful authentication did not reset its identifier counter.");
+      let activeParallelSession;
+      for (const result of parallelSessions) {
+        const status = await wp001Pool.query(
+          "SELECT status FROM common.sessions WHERE token_digest = $1::bytea",
+          [digestSessionToken(result.sessionToken)]
+        );
+        if (status.rows[0]?.status === "ACTIVE") {
+          activeParallelSession = result;
+          break;
+        }
+      }
+      assert.ok(activeParallelSession);
+      await service.signOut(
+        undefined,
+        evidenceAt("2026-08-15T01:19:00.000Z", "sign-out-missing")
+      );
+      await service.signOut(
+        "A".repeat(43),
+        evidenceAt("2026-08-15T01:19:10.000Z", "sign-out-invalid")
+      );
+      await service.signOut(
+        firstSignIn.sessionToken,
+        evidenceAt("2026-08-15T01:19:20.000Z", "sign-out-revoked")
+      );
+      await service.signOut(
+        renewed.sessionToken,
+        evidenceAt("2026-08-15T01:19:30.000Z", "sign-out-expired")
+      );
+      await service.signOut(
+        activeParallelSession.sessionToken,
+        evidenceAt("2026-08-15T01:20:00.000Z", "sign-out")
+      );
+      await service.signOut(
+        activeParallelSession.sessionToken,
+        evidenceAt("2026-08-15T01:20:10.000Z", "sign-out-repeat")
+      );
+      const signOutAudits = await wp001Pool.query(
+        `SELECT
+           request_id,
+           organization_id,
+           actor_user_id,
+           action,
+           outcome,
+           reason_code,
+           target_id,
+           change_summary,
+           source_metadata
+         FROM common.audit_events
+         WHERE request_id IN (
+           'wp001-request-sign-out-missing',
+           'wp001-request-sign-out-invalid',
+           'wp001-request-sign-out-revoked',
+           'wp001-request-sign-out-expired',
+           'wp001-request-sign-out',
+           'wp001-request-sign-out-repeat'
+         )
+         ORDER BY request_id`
+      );
+      assert.equal(signOutAudits.rowCount, 6, "A sign-out outcome emitted zero or duplicate audit events.");
+      const absentAudits = signOutAudits.rows.filter((row) => row.reason_code === "SESSION_ABSENT");
+      assert.deepEqual(
+        absentAudits.map((row) => row.request_id),
+        [
+          "wp001-request-sign-out-expired",
+          "wp001-request-sign-out-invalid",
+          "wp001-request-sign-out-missing",
+          "wp001-request-sign-out-repeat",
+          "wp001-request-sign-out-revoked"
+        ]
+      );
+      for (const audit of absentAudits) {
+        assert.deepEqual({
+          organizationId: audit.organization_id,
+          actorUserId: audit.actor_user_id,
+          action: audit.action,
+          outcome: audit.outcome,
+          reasonCode: audit.reason_code,
+          targetId: audit.target_id,
+          changeSummary: audit.change_summary,
+          sourceMetadata: audit.source_metadata
+        }, {
+          organizationId: null,
+          actorUserId: null,
+          action: "auth.sign_out.succeeded",
+          outcome: "SUCCESS",
+          reasonCode: "SESSION_ABSENT",
+          targetId: null,
+          changeSummary: {},
+          sourceMetadata: {}
+        });
+      }
+      const serializedAbsentAudits = JSON.stringify(absentAudits);
+      for (const secret of [
+        activeParallelSession.sessionToken,
+        "A".repeat(43),
+        digestSessionToken(activeParallelSession.sessionToken).toString("hex"),
+        "__Host-platform_session",
+        "x-csrf-token"
+      ]) {
+        assert.equal(serializedAbsentAudits.includes(secret), false, "An absence audit exposed secret material.");
+      }
+      assert.deepEqual(
+        signOutAudits.rows.filter((row) => row.reason_code === "SESSION_REVOKED").map((row) => ({
+          requestId: row.request_id,
+          action: row.action,
+          outcome: row.outcome
+        })),
+        [{ requestId: "wp001-request-sign-out", action: "auth.sign_out.succeeded", outcome: "SUCCESS" }],
+        "Valid sign-out did not emit exactly one SESSION_REVOKED audit event."
+      );
+      assert.equal(await service.revokeAllUserSessions(
+        "00000000-0000-7000-8000-0000000000c1",
+        "PASSWORD_CHANGED",
+        evidenceAt("2026-08-15T01:21:00.000Z", "revoke-all")
+      ), 4);
+      assert.equal(await query(environment, "SELECT count(*) FROM common.sessions WHERE user_id = '00000000-0000-7000-8000-0000000000c1' AND status = 'ACTIVE';"), "0");
+
+      const routeOrigin = "https://wp001.example.test";
+      wp001Router = await createCommonAuthenticationRouter({
+        environment: "test",
+        databaseUrl: migrationEnvironment(environment, port).DATABASE_URL,
+        csrfSigningKey: Buffer.alloc(32, 0x71),
+        throttleHmacKey: Buffer.alloc(32, 0x72),
+        allowedOrigins: new Set([routeOrigin]),
+        trustedProxyAddresses: new Set(["127.0.0.1"]),
+        secureCookie: false,
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      wp001HttpServer = createServer(async (request, response) => {
+        if (!await wp001Router.handle(request, response)) {
+          response.writeHead(404).end();
+        }
+      });
+      await new Promise((resolve, reject) => {
+        wp001HttpServer.once("error", reject);
+        wp001HttpServer.listen(0, "127.0.0.1", resolve);
+      });
+      const address = wp001HttpServer.address();
+      assert.ok(address && typeof address === "object");
+      const routeRoot = `http://127.0.0.1:${address.port}`;
+      const browserEvidence = { origin: routeOrigin, "sec-fetch-site": "same-origin" };
+      const csrfResponse = await fetch(`${routeRoot}/api/v1/auth/csrf`, { headers: browserEvidence });
+      assert.equal(csrfResponse.status, 204);
+      const csrfProof = csrfResponse.headers.get("x-csrf-token");
+      assert.ok(csrfProof);
+      const routeAbsentBefore = await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'auth.sign_out.succeeded' AND reason_code = 'SESSION_ABSENT';");
+      const routeAbsentSignOut = await fetch(`${routeRoot}/api/v1/auth/sign-out`, {
+        method: "POST",
+        headers: { ...browserEvidence, "x-csrf-token": csrfProof }
+      });
+      assert.equal(routeAbsentSignOut.status, 204);
+      assert.equal(routeAbsentSignOut.headers.get("cache-control"), "no-store");
+      const routeClearingCookie = routeAbsentSignOut.headers.get("set-cookie");
+      for (const value of [
+        "__Host-platform_session=",
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Max-Age=0",
+        "Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+      ]) assert.match(routeClearingCookie, new RegExp(value.replaceAll("/", "\\/"), "i"));
+      assert.equal(
+        await query(environment, "SELECT count(*) FROM common.audit_events WHERE action = 'auth.sign_out.succeeded' AND reason_code = 'SESSION_ABSENT';"),
+        String(Number(routeAbsentBefore) + 1),
+        "The public missing-session sign-out did not persist one SESSION_ABSENT audit event."
+      );
+      const routeSignIn = await fetch(`${routeRoot}/api/v1/auth/sign-in`, {
+        method: "POST",
+        headers: {
+          ...browserEvidence,
+          "x-csrf-token": csrfProof,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ loginIdentifier: "  ACTIVE.USER@EXAMPLE.TEST  ", password })
+      });
+      assert.equal(routeSignIn.status, 200);
+      assert.equal(routeSignIn.headers.get("cache-control"), "no-store");
+      const routeSignInPrincipal = await routeSignIn.json();
+      assert.equal(routeSignInPrincipal.activeOrganization, null);
+      const initialCookie = routeSignIn.headers.get("set-cookie")?.split(";")[0];
+      assert.match(initialCookie, /^__Host-platform_session=[A-Za-z0-9_-]{43}$/);
+      const organizationsResponse = await fetch(`${routeRoot}/api/v1/organizations`, {
+        headers: { ...browserEvidence, cookie: initialCookie }
+      });
+      assert.equal(organizationsResponse.status, 200);
+      assert.deepEqual(
+        (await organizationsResponse.json()).map((organization) => organization.code),
+        ["dummy-practice", "second-active"]
+      );
+      const routeSelection = await fetch(`${routeRoot}/api/v1/auth/active-organization`, {
+        method: "PUT",
+        headers: {
+          ...browserEvidence,
+          "x-csrf-token": csrfProof,
+          "content-type": "application/json",
+          cookie: initialCookie
+        },
+        body: JSON.stringify({ organizationId: "00000000-0000-7000-8000-0000000000a3" })
+      });
+      assert.equal(routeSelection.status, 200);
+      assert.equal((await routeSelection.json()).activeOrganization.organizationId, "00000000-0000-7000-8000-0000000000a3");
+      const selectedCookie = routeSelection.headers.get("set-cookie")?.split(";")[0];
+      assert.match(selectedCookie, /^__Host-platform_session=[A-Za-z0-9_-]{43}$/);
+      assert.notEqual(selectedCookie, initialCookie);
+      const replacedRouteSession = await fetch(`${routeRoot}/api/v1/auth/session`, {
+        headers: { ...browserEvidence, cookie: initialCookie }
+      });
+      assert.equal(replacedRouteSession.status, 401);
+      assert.equal((await replacedRouteSession.json()).code, "SESSION_REVOKED");
+      const routeSignOut = await fetch(`${routeRoot}/api/v1/auth/sign-out`, {
+        method: "POST",
+        headers: {
+          ...browserEvidence,
+          "x-csrf-token": csrfProof,
+          cookie: selectedCookie
+        }
+      });
+      assert.equal(routeSignOut.status, 204);
+      assert.match(routeSignOut.headers.get("set-cookie"), /Max-Age=0/);
+      const signedOutRouteSession = await fetch(`${routeRoot}/api/v1/auth/session`, {
+        headers: { ...browserEvidence, cookie: selectedCookie }
+      });
+      assert.equal(signedOutRouteSession.status, 401);
+      assert.equal((await signedOutRouteSession.json()).code, "SESSION_REVOKED");
+      await new Promise((resolve, reject) => wp001HttpServer.close((error) => error ? reject(error) : resolve()));
+      wp001HttpServer = undefined;
+      await wp001Router.close();
+      wp001Router = undefined;
+
+      const throttledService = await CommonAuthenticationService.create({
+        database,
+        throttleHmacKey: Buffer.alloc(32, 0x62),
+        identifierFailureLimit: 2,
+        sourceFailureLimit: 2
+      });
+      await assert.rejects(
+        throttledService.signIn({
+          credentials: { loginIdentifier: "unknown@example.test", password: "not a valid password" },
+          sourceAddress: "203.0.113.20",
+          evidence: evidenceAt("2026-08-15T02:00:00.000Z", "unknown-one")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      await assert.rejects(
+        throttledService.signIn({
+          credentials: { loginIdentifier: "unknown@example.test", password: "not a valid password" },
+          sourceAddress: "203.0.113.20",
+          evidence: evidenceAt("2026-08-15T02:01:00.000Z", "unknown-two")
+        }),
+        (error) => error?.status === 429 && error?.code === "RATE_LIMITED" && error?.retryAfterSeconds > 0
+      );
+      const unknownIdentifierDigest = pseudonymizeThrottleKey(
+        Buffer.alloc(32, 0x62),
+        "IDENTIFIER",
+        "unknown@example.test"
+      );
+      const unknownSourceDigest = pseudonymizeThrottleKey(
+        Buffer.alloc(32, 0x62),
+        "SOURCE",
+        "203.0.113.20"
+      );
+      assert.equal(await query(environment, `
+        SELECT count(*)
+        FROM common.authentication_throttles
+        WHERE (throttle_scope = 'IDENTIFIER' AND key_digest = decode('${unknownIdentifierDigest.toString("hex")}', 'hex'))
+           OR (throttle_scope = 'SOURCE' AND key_digest = decode('${unknownSourceDigest.toString("hex")}', 'hex'));
+      `), "2");
+      assert.equal(await query(environment, "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'common' AND table_name = 'authentication_throttles' AND column_name ILIKE '%identifier%';"), "0");
+
+      const sharedSourceService = await CommonAuthenticationService.create({
+        database,
+        throttleHmacKey: Buffer.alloc(32, 0x63),
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 2
+      });
+      await assert.rejects(
+        sharedSourceService.signIn({
+          credentials: { loginIdentifier: "first.nat.user@example.test", password: "not a valid password" },
+          sourceAddress: "203.0.113.30",
+          evidence: evidenceAt("2026-08-15T02:02:00.000Z", "nat-one")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      await assert.rejects(
+        sharedSourceService.signIn({
+          credentials: { loginIdentifier: "second.nat.user@example.test", password: "not a valid password" },
+          sourceAddress: "203.0.113.30",
+          evidence: evidenceAt("2026-08-15T02:03:00.000Z", "nat-two")
+        }),
+        (error) => error?.status === 429 && error?.code === "RATE_LIMITED" && error?.retryAfterSeconds > 0
+      );
+      const sharedSourceDigest = pseudonymizeThrottleKey(
+        Buffer.alloc(32, 0x63),
+        "SOURCE",
+        "203.0.113.30"
+      );
+      assert.equal(await query(environment, `
+        SELECT failure_count::text || ':' || (cooldown_until > CURRENT_TIMESTAMP)::text
+        FROM common.authentication_throttles
+        WHERE throttle_scope = 'SOURCE'
+          AND key_digest = decode('${sharedSourceDigest.toString("hex")}', 'hex');
+      `), "2:true", "Shared-source/NAT failures were not accumulated across identifiers.");
+
+      const lockOrderCalls = [];
+      const lockOrderDatabase = {
+        query: database.query,
+        transaction: (operation) => database.transaction((transaction) => operation({
+          query(statement, parameters) {
+            if (statement === "SELECT pg_advisory_xact_lock($1::bigint)") lockOrderCalls.push(parameters[0]);
+            return transaction.query(statement, parameters);
+          }
+        }))
+      };
+      const lockOrderService = await CommonAuthenticationService.create({
+        database: lockOrderDatabase,
+        throttleHmacKey: Buffer.alloc(32, 0x65),
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      await assert.rejects(
+        lockOrderService.signIn({
+          credentials: { loginIdentifier: "lock.order@example.test", password: "invalid lock-order credential" },
+          sourceAddress: "203.0.113.65",
+          evidence: evidenceAt("2026-08-15T02:04:00.000Z", "lock-order")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      assert.deepEqual(
+        lockOrderCalls,
+        ["-3038155233759106002", "4533059639065546914"],
+        "Identifier and source advisory locks were not acquired once in deterministic numeric order."
+      );
+
+      const expiryKey = Buffer.alloc(32, 0x66);
+      const expiryService = await CommonAuthenticationService.create({
+        database,
+        throttleHmacKey: expiryKey,
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 2
+      });
+      const resetIdentifierDigest = pseudonymizeThrottleKey(expiryKey, "IDENTIFIER", "active.user@example.test");
+      await wp001Pool.query(
+        "SELECT limited FROM common.register_authentication_failure($1::uuid, 'IDENTIFIER', $2::bytea, 10)",
+        ["00000000-0000-7000-8000-000000000660", resetIdentifierDigest]
+      );
+      assert.equal(await query(environment, `SELECT failure_count FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = decode('${resetIdentifierDigest.toString("hex")}', 'hex');`), "1");
+      await expiryService.signIn({
+        credentials: { loginIdentifier: "active.user@example.test", password },
+        sourceAddress: "203.0.113.66",
+        evidence: evidenceAt("2026-08-15T02:05:00.000Z", "identifier-reset")
+      });
+      assert.equal(await query(environment, `SELECT count(*) FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = decode('${resetIdentifierDigest.toString("hex")}', 'hex');`), "0", "A valid success did not reset its active identifier counter.");
+
+      const expiredIdentifierDigest = pseudonymizeThrottleKey(expiryKey, "IDENTIFIER", "active.user@example.test");
+      await wp001Pool.query(
+        "SELECT limited FROM common.register_authentication_failure($1::uuid, 'IDENTIFIER', $2::bytea, 1)",
+        ["00000000-0000-7000-8000-000000000661", expiredIdentifierDigest]
+      );
+      await wp001Pool.query(
+        `UPDATE common.authentication_throttles
+         SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '40 minutes',
+             last_failed_at = CURRENT_TIMESTAMP - INTERVAL '39 minutes',
+             cooldown_until = CURRENT_TIMESTAMP - INTERVAL '20 minutes',
+             expires_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+         WHERE throttle_scope = 'IDENTIFIER' AND key_digest = $1::bytea`,
+        [expiredIdentifierDigest]
+      );
+      await expiryService.signIn({
+        credentials: { loginIdentifier: "active.user@example.test", password },
+        sourceAddress: "203.0.113.67",
+        evidence: evidenceAt("2026-08-15T02:06:00.000Z", "identifier-expired")
+      });
+      assert.equal(await query(environment, `SELECT count(*) FROM common.authentication_throttles WHERE throttle_scope = 'IDENTIFIER' AND key_digest = decode('${expiredIdentifierDigest.toString("hex")}', 'hex');`), "0", "Expired identifier cooldown remained effective.");
+
+      const expiredSource = "203.0.113.68";
+      const expiredSourceDigest = pseudonymizeThrottleKey(expiryKey, "SOURCE", expiredSource);
+      await wp001Pool.query(
+        "SELECT limited FROM common.register_authentication_failure($1::uuid, 'SOURCE', $2::bytea, 1)",
+        ["00000000-0000-7000-8000-000000000662", expiredSourceDigest]
+      );
+      await wp001Pool.query(
+        `UPDATE common.authentication_throttles
+         SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '40 minutes',
+             last_failed_at = CURRENT_TIMESTAMP - INTERVAL '39 minutes',
+             cooldown_until = CURRENT_TIMESTAMP - INTERVAL '20 minutes',
+             expires_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+         WHERE throttle_scope = 'SOURCE' AND key_digest = $1::bytea`,
+        [expiredSourceDigest]
+      );
+      await assert.rejects(
+        expiryService.signIn({
+          credentials: { loginIdentifier: "expired.source.unknown@example.test", password: "invalid source-expiry credential" },
+          sourceAddress: expiredSource,
+          evidence: evidenceAt("2026-08-15T02:07:00.000Z", "source-expired")
+        }),
+        { status: 401, code: "INVALID_CREDENTIALS" }
+      );
+      assert.equal(await query(environment, `
+        SELECT failure_count::text || ':' || (cooldown_until IS NULL)::text
+        FROM common.authentication_throttles
+        WHERE throttle_scope = 'SOURCE'
+          AND key_digest = decode('${expiredSourceDigest.toString("hex")}', 'hex');
+      `), "1:true", "Expired source cooldown did not restart from the first failure.");
+
+      const timingCredential = await wp001Pool.query(
+        `SELECT
+           password_salt,
+           password_tag,
+           password_memory_kib,
+           password_passes,
+           password_parallelism,
+           password_tag_length
+         FROM common.user_credentials
+         WHERE normalized_login_identifier = 'active.user@example.test'`
+      );
+      const timingRow = timingCredential.rows[0];
+      const equivalentService = await CommonAuthenticationService.create({
+        database,
+        throttleHmacKey: Buffer.alloc(32, 0x67),
+        dummyPasswordHash: {
+          algorithm: "ARGON2ID",
+          version: 19,
+          salt: timingRow.password_salt,
+          tag: timingRow.password_tag,
+          memoryKiB: timingRow.password_memory_kib,
+          passes: timingRow.password_passes,
+          parallelism: timingRow.password_parallelism,
+          tagLength: timingRow.password_tag_length
+        },
+        identifierFailureLimit: 10,
+        sourceFailureLimit: 50
+      });
+      const equivalentOutcomes = [];
+      for (const candidate of [
+        { identifier: "active.user@example.test", source: "203.0.113.69", suffix: "equivalent-existing" },
+        { identifier: "absent.user@example.test", source: "203.0.113.70", suffix: "equivalent-absent" }
+      ]) {
+        try {
+          await equivalentService.signIn({
+            credentials: { loginIdentifier: candidate.identifier, password: "same invalid credential" },
+            sourceAddress: candidate.source,
+            evidence: evidenceAt("2026-08-15T02:08:00.000Z", candidate.suffix)
+          });
+          assert.fail("Invalid credentials unexpectedly authenticated.");
+        } catch (error) {
+          equivalentOutcomes.push({ status: error.status, code: error.code, retryAfterSeconds: error.retryAfterSeconds ?? null });
+        }
+      }
+      assert.deepEqual(equivalentOutcomes, [
+        { status: 401, code: "INVALID_CREDENTIALS", retryAfterSeconds: null },
+        { status: 401, code: "INVALID_CREDENTIALS", retryAfterSeconds: null }
+      ]);
+      const equivalentAudits = await wp001Pool.query(
+        `SELECT request_id, reason_code, actor_user_id, target_id, change_summary, source_metadata
+         FROM common.audit_events
+         WHERE request_id IN ('wp001-request-equivalent-existing', 'wp001-request-equivalent-absent')
+         ORDER BY request_id`
+      );
+      assert.deepEqual(equivalentAudits.rows, [
+        {
+          request_id: "wp001-request-equivalent-absent",
+          reason_code: "INVALID_CREDENTIALS",
+          actor_user_id: null,
+          target_id: null,
+          change_summary: {},
+          source_metadata: {}
+        },
+        {
+          request_id: "wp001-request-equivalent-existing",
+          reason_code: "INVALID_CREDENTIALS",
+          actor_user_id: null,
+          target_id: null,
+          change_summary: {},
+          source_metadata: {}
+        }
+      ]);
+      for (const candidate of [
+        { scope: "IDENTIFIER", digest: pseudonymizeThrottleKey(Buffer.alloc(32, 0x67), "IDENTIFIER", "active.user@example.test") },
+        { scope: "SOURCE", digest: pseudonymizeThrottleKey(Buffer.alloc(32, 0x67), "SOURCE", "203.0.113.69") },
+        { scope: "IDENTIFIER", digest: pseudonymizeThrottleKey(Buffer.alloc(32, 0x67), "IDENTIFIER", "absent.user@example.test") },
+        { scope: "SOURCE", digest: pseudonymizeThrottleKey(Buffer.alloc(32, 0x67), "SOURCE", "203.0.113.70") }
+      ]) {
+        assert.equal(await query(environment, `SELECT failure_count FROM common.authentication_throttles WHERE throttle_scope = '${candidate.scope}' AND key_digest = decode('${candidate.digest.toString("hex")}', 'hex');`), "1");
+      }
 
       await expectSqlFailure(environment, "INSERT INTO common.roles (id, role_key, display_name) VALUES ('00000000-0000-7000-8000-000000000201','missing_org','Missing Org');", "Non-null tenant key");
       await expectSqlFailure(environment, "INSERT INTO common.staff_profiles (id, organization_id, membership_id, staff_code) VALUES ('00000000-0000-7000-8000-000000000202','00000000-0000-7000-8000-0000000000a1','00000000-0000-7000-8000-0000000000d2','CROSS');", "Cross-tenant staff membership");
@@ -1232,24 +2211,24 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       await waitForSessionWaitEvent(environment, lockApplicationName, "Timeout");
       const lockTimeout = await migrate(environment, port);
       assert.notEqual(lockTimeout.status, 0, "Migration runner ignored the bounded advisory lock timeout.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "4");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
       assert.equal((await lockHolder.completed).status, 0, "Advisory-lock fixture failed to release its lock.");
 
       temporaryMigrations = await mkdtemp(join(tmpdir(), "day4-migrations-"));
       await copyMigrationFixture("database/migrations", temporaryMigrations);
-      const lastMigration = join(temporaryMigrations, "common/20260810T134533Z_common_create-events-notifications-audit.sql");
+      const lastMigration = join(temporaryMigrations, "common/20260815T000000Z_common_create-tenant-authentication-foundation.sql");
       await appendFile(lastMigration, "\n-- deliberate checksum-change fixture\n");
       const changedChecksum = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(changedChecksum.status, 0, "Changed migration checksum unexpectedly passed.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "4");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
 
-      await writeFile(lastMigration, await readFile("database/migrations/common/20260810T134533Z_common_create-events-notifications-audit.sql"));
+      await writeFile(lastMigration, await readFile("database/migrations/common/20260815T000000Z_common_create-tenant-authentication-foundation.sql"));
       const firstMigration = join(temporaryMigrations, "common/20260810T134530Z_common_create-namespaces.sql");
       const firstMigrationContent = await readFile(firstMigration, "utf8");
       await rm(firstMigration);
       const missingHistory = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(missingHistory.status, 0, "Missing applied migration history unexpectedly passed.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "4");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
       await writeFile(firstMigration, firstMigrationContent);
 
       const failingMigration = join(temporaryMigrations, "common/20980101T000000Z_common_transaction-rollback-probe.sql");
@@ -1260,7 +2239,7 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       const failedTransaction = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(failedTransaction.status, 0, "Deliberately failing migration unexpectedly passed.");
       assert.equal(await query(environment, "SELECT to_regclass('common.transaction_rollback_probe');"), "");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "4");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
       await rm(failingMigration);
 
       await writeFile(
@@ -1269,9 +2248,9 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       );
       const forwardCorrection = await migrate(environment, port, temporaryMigrations);
       assert.equal(forwardCorrection.status, 0, "Reviewed forward-correction fixture failed.");
-      assert.match(forwardCorrection.stdout, /5 known, 1 applied/);
+      assert.match(forwardCorrection.stdout, /6 known, 1 applied/);
       assert.equal(await query(environment, "SELECT to_regclass('common.forward_correction_probe');"), "common.forward_correction_probe");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
 
       await writeFile(
         join(temporaryMigrations, "common/20990102T000000Z_common_change-string-mode-fixture.sql"),
@@ -1291,18 +2270,23 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       );
       const knownStringMode = await migrate(environment, port, temporaryMigrations);
       assertCommandSucceeded(knownStringMode, "Known string-parsing mode migration verification");
-      assert.match(knownStringMode.stdout, /7 known, 2 applied/);
+      assert.match(knownStringMode.stdout, /8 known, 2 applied/);
       assert.equal(await query(environment, "SELECT to_regclass('common.string_mode_probe');"), "common.string_mode_probe");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "7");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "8");
 
       const fixtureNoOp = await migrate(environment, port, temporaryMigrations);
       assertCommandSucceeded(fixtureNoOp, "Fixture migration no-op verification");
-      assert.match(fixtureNoOp.stdout, /7 known, 0 applied/);
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "7");
+      assert.match(fixtureNoOp.stdout, /8 known, 0 applied/);
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "8");
     } catch (error) {
       primaryFailure = error;
     } finally {
       try {
+        if (wp001HttpServer) {
+          await new Promise((resolve) => wp001HttpServer.close(() => resolve()));
+        }
+        if (wp001Router) await wp001Router.close();
+        if (wp001Pool) await wp001Pool.end();
         if (temporaryMigrations) await rm(temporaryMigrations, { recursive: true, force: true });
         await cleanup(environment);
       } catch (error) {

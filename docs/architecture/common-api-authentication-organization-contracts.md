@@ -1,15 +1,15 @@
 # Common API, Authentication and Organization Contracts
 
-- Status: Day 6 contract freeze; runtime implementation deferred
+- Status: Day 6 contract freeze implemented by revised WP-001 (original Days 7–8)
 - Owner: Common Core
 - Public version: `/api/v1`
 - Canonical artifacts: `openapi/v1/platform.openapi.json` and `packages/contracts/src/`
 
 ## Boundary and existing evidence
 
-Day 4 established one global `common.users` identity, organization roots and multi-organization memberships. It explicitly excluded authentication credentials, MFA, sessions and devices. Day 5 assigned authentication/session and organization/membership contracts to Common Core and scheduled them for Days 6–13. Day 6 freezes transport schemas, validation rules and security invariants only. It adds no handler, credential store, password hashing, session persistence, authorization middleware, organization CRUD, UI, migration or permission matrix.
+Day 4 established one global `common.users` identity, organization roots and multi-organization memberships. It explicitly excluded authentication credentials, MFA, sessions and devices. Day 5 assigned authentication/session and organization/membership contracts to Common Core. Day 6 froze transport schemas, validation rules and security invariants. Revised WP-001 implements only the original Days 7–8 foundation: tenant-context revalidation, local credentials, opaque web sessions, authentication throttling, the frozen HTTP lifecycle and the additive CSRF bootstrap.
 
-The existing Common schema can identify an active user and active membership, but it has no durable session or credential model. Any runtime persistence needed later requires a separately reviewed forward migration. This gap is not filled or hidden by the contract layer.
+The forward Common migration adds `common.user_credentials`, `common.sessions` and `common.authentication_throttles`, and extends the existing append-only `common.audit_events`. It does not add another identity, membership or audit owner. MFA, recovery, invitations, organization/user administration, full RBAC, RLS, Mobile authentication and entitlements remain later reviewed work.
 
 ## Conventions
 
@@ -24,7 +24,8 @@ The existing Common schema can identify an active user and active membership, bu
 
 | Capability | Method and path | Contract result |
 |---|---|---|
-| Sign in | `POST /api/v1/auth/sign-in` | Raw login identifier limited to 320 Unicode code points and not whitespace-only; leading/trailing whitespace is allowed within that raw limit, then trimmed, NFKC-normalized and lowercased with the deterministic `en-US` locale, with post-normalization expansion beyond 320 rejected; raw and normalized values reject Unicode control, format, line-separator, paragraph-separator and unpaired-surrogate characters; password input; generic invalid-credentials problem; successful principal response plus opaque HttpOnly cookie header at runtime |
+| CSRF bootstrap | `GET /api/v1/auth/csrf` | Signed session-independent proof in `X-CSRF-Token`; no ordinary JSON body; `Cache-Control: no-store` |
+| Sign in | `POST /api/v1/auth/sign-in` | Raw login identifier limited to 320 Unicode code points and not whitespace-only; leading/trailing whitespace is allowed within that raw limit, then trimmed, NFKC-normalized and lowercased with the deterministic `en-US` locale, with post-normalization expansion beyond 320 rejected; raw and normalized values reject Unicode control, format, line-separator, paragraph-separator and unpaired-surrogate characters; password input; generic invalid-credentials problem; successful principal response plus opaque HttpOnly cookie header |
 | Sign out | `POST /api/v1/auth/sign-out` | Idempotent session revocation/clearing; the opaque cookie is optional for this operation, while CSRF proof remains mandatory and session presence/absence returns the same success result |
 | Renew | `POST /api/v1/auth/session/renew` | Rotation or bounded renewal of the opaque server session; no token JSON |
 | Current principal | `GET /api/v1/auth/session` | User summary, session metadata, eligible memberships and current active-organization context |
@@ -32,15 +33,27 @@ The existing Common schema can identify an active user and active membership, bu
 | Eligible memberships | `GET /api/v1/memberships` | Active memberships only when the user and organization are also active |
 | Select organization | `PUT /api/v1/auth/active-organization` | Revalidated organization and membership; session context only; updated principal response |
 
-The browser posture is one opaque server-managed `__Host-platform_session` cookie. It is HttpOnly, Secure in production, explicitly `SameSite=Lax`, host-only with no `Domain` attribute, scoped to `/`, bounded in lifetime, rotated on renewal and revoked on sign-out. State-changing browser operations require the `X-CSRF-Token` contract.
+The browser posture is one opaque server-managed `__Host-platform_session` cookie. It is HttpOnly, Secure in production, explicitly `SameSite=Lax`, host-only with no `Domain` attribute, scoped to `/`, bounded in lifetime, rotated on renewal and revoked on sign-out. State-changing browser operations require the `X-CSRF-Token` contract. Authentication/session responses are `Cache-Control: no-store`, and tokens never enter browser local or session storage through this API.
 
-The CSRF proof is separate from the authentication session. A later runtime supplies a signed, bounded, non-authenticating proof during the same-origin application bootstrap; the browser retains it independently of the session cookie and sends it in `X-CSRF-Token`. Runtime validation will verify the proof, its expiry and same-origin request evidence even when the session cookie is absent. The same-origin policy prevents a cross-site caller from reading the bootstrap proof, and a later runtime must additionally reject cross-site request evidence. This lets a repeated sign-out remain possible after session clearing without weakening CSRF protection.
+The CSRF proof is separate from the authentication session. `GET /api/v1/auth/csrf` returns a signed, non-authenticating proof in a response header after exact configured-origin and Fetch Metadata validation. The proof contains a version, issue time, expiry, 256 random bits and an HMAC signature; its default lifetime is 15 minutes and its hard maximum is 30 minutes. Validation checks the proof, exact configured `Origin` or strictly parsed `Referer`, and requires `Sec-Fetch-Site: same-origin`, including when the session cookie is absent. Wildcard credentialed origins are prohibited. The browser may retain the proof through session rotation, expiry or sign-out because it is not session-bound.
 
-Sign-out processes and revokes a valid presented session when one exists. Present, invalid, expired, revoked and absent session cookies return the same generic `204` result when the independent CSRF proof is valid. Clearing uses the same `__Host-platform_session` name, `Path=/`, host-only `Domain` behavior, HttpOnly, Secure-in-production and `SameSite=Lax` attributes, plus an empty value, `Max-Age=0` and an `Expires` date in the past. Cookie and CSRF values never enter public JSON responses, examples, logs or audit payloads. Issuance, origin validation and cookie emission remain deferred runtime work.
+Sign-out processes and revokes only a valid presented session when one exists. Present, invalid, expired, revoked and absent session cookies return the same generic `204` result when the independent CSRF proof is valid. Clearing uses the same `__Host-platform_session` name, `Path=/`, host-only `Domain` behavior, HttpOnly, Secure-in-production and `SameSite=Lax` attributes, plus an empty value, `Max-Age=0` and an `Expires` date in the past. Cookie and CSRF values never enter public JSON responses, examples, logs or audit payloads.
 
 Internal principal types are transport-neutral. A later Mobile adapter may establish the same principal and tenant semantics through a separately approved transport, but Day 6 defines no Mobile authentication, bearer-token or device-session implementation.
 
-The Day 6 login canonicalization rule is exactly `trim` → NFKC → `toLocaleLowerCase("en-US")`; it is deterministic locale lowercasing, not full Unicode case folding. Confusable detection, internationalized identity policy and any stronger canonicalization remain deferred to the credential and identity implementation review.
+The login canonicalization rule is exactly `trim` → NFKC → `toLocaleLowerCase("en-US")`; it is deterministic locale lowercasing, not full Unicode case folding. The normalized identifier is globally unique in every credential state, immutable and never released by ordinary deletion. A credential belongs to exactly one global `common.users` row and never contains an organization identifier. Confusable detection and stronger internationalized identity policy remain a later reviewed change.
+
+## Credentials and password policy
+
+WP-001 uses asynchronous Argon2id with algorithm version 19, memory of at least 19,456 KiB, at least two passes, parallelism exactly one, a per-credential random 128-bit salt and a 256-bit tag. Stored rows carry the algorithm, version, salt, tag and parameters. Configuration below the approved minimum fails closed, no pepper is used, and a successful sign-in automatically rehashes a valid lower-target hash inside the same transaction as audit and session creation.
+
+Passwords are NFC-normalized without trimming, case-folding or truncation. Establishment/change requires 15 Unicode code points after NFC and accepts at most the frozen 1,024-code-point transport limit. Unicode, spaces, paste and password managers are supported; there are no composition or periodic-change rules. Establishment/change requires an approved blocklist provider and fails closed when it is unavailable. These are internal services only: WP-001 exposes no public credential creation, change or recovery endpoint, and test credential provisioning is limited to isolated `.test` fixtures.
+
+## Session and throttling policy
+
+Each web session begins with a cryptographically random 256-bit opaque token; PostgreSQL stores only its SHA-256 digest. The server enforces a 30-minute idle expiry and an eight-hour absolute expiry from original authentication. Renewal never extends the absolute expiry. Authentication, renewal, active-organization selection and other material context changes rotate atomically and invalidate the replaced token. A user may have at most five active web sessions; creation of a sixth locks the user/session set, revokes the deterministic oldest session and writes `auth.session.revoked` / `SESSION_REVOKED`. Disablement, archival, password change and confirmed-compromise hooks revoke all sessions. Runtime checks session, user, organization and membership state on every protected request.
+
+Sign-in throttling is PostgreSQL-backed and transaction-safe across API instances. Defaults are ten failed attempts per normalized-identifier pseudonym and 50 per source pseudonym in 15 minutes, followed by a 15-minute cooldown. Production configuration cannot silently disable a limit. Raw identifiers and source addresses are not stored in throttle rows. Existing and nonexistent identifiers use the same generic response, dummy-hash timing treatment and accounting path; success clears the identifier counter. `Retry-After` reports the database-backed cooldown. Forwarded source headers are used only when the direct peer is in the explicit trusted-proxy address set.
 
 ## Principal and active organization
 
@@ -54,7 +67,7 @@ A global user may hold memberships in multiple organizations. Authentication is 
 
 The selected `organizationId` is only a request candidate. It never becomes trusted tenant context by itself. Selection changes only the server-side session context and cannot grant membership or elevate permissions. Session timestamps accept the documented canonical UTC precision of one through nine fractional digits and are compared at nanosecond precision without a wall-clock fallback. Session expiry, active user, organization and membership are revalidated on every protected request against a mandatory explicit server reference time. Disabled or archived users, inactive or archived organizations, invited/suspended/ended/deleted memberships, expired/revoked sessions and missing context fail closed.
 
-Day 6 recognizes user, session and membership state only. Module entitlement and the module/action/client/branch permission matrix remain later work. An authenticated principal without a valid active organization cannot perform a tenant operation.
+WP-001 recognizes user, session and membership state only. Module entitlement and the module/action/client/branch permission matrix remain later work. An authenticated principal without a valid active organization cannot perform a tenant operation. Every tenant repository accepts a trusted server context and includes its organization identifier in the database query; request headers, URL values, query parameters and bodies remain untrusted candidates.
 
 ## Error and non-disclosure semantics
 
@@ -66,9 +79,10 @@ Day 6 recognizes user, session and membership state only. Module entitlement and
 | `404` | Resource is outside the validated tenant context or otherwise not visible | `RESOURCE_NOT_FOUND` |
 | `409` | Current state conflicts with the requested transition | `STATE_CONFLICT` |
 | `422` | Semantic validation failed | `VALIDATION_FAILED` |
-| `429` | Authentication or selection rate limit applies | `RATE_LIMITED` |
+| `429` | Authentication rate limit applies | `RATE_LIMITED` |
+| `500` | Generic internal failure without diagnostic leakage | `INTERNAL_ERROR` |
 
-Cross-tenant lookup returns the same non-disclosing `404` contract as an absent resource. Authentication failure detail is generic and cannot reveal whether an account exists. A later runtime must apply the same rule to response timing, logging and rate limiting.
+Cross-tenant lookup returns the same non-disclosing `404` contract as an absent resource. Authentication failure detail is generic and cannot reveal whether an account exists. Runtime applies the same dummy-hash and throttle-accounting path to known and unknown identifiers and never logs credential material.
 
 ## Security-audit event contract
 
@@ -84,10 +98,10 @@ Common Core owns the immutable audit envelope and these authentication/organizat
 - `organization.context.selection_denied`
 - `organization.membership.access_denied`
 
-Every event distinguishes actor from subject and records outcome, a canonical event-specific reason code, UTC timestamp, correlation ID, request ID, source/channel and a closed metadata object. Organization context is recorded when known. Day 6 approves no public metadata keys; adding one requires a reviewed contract revision. Failed sign-in permits a null actor because identity may be unknown; its subject remains non-identifying unless safely resolved. A submitted login identifier, email, username, password, cookie value, credential, raw recovery value or other secret is never audit metadata. Organization switching records success or denial but never changes grants.
+Every event distinguishes actor from subject and records outcome, a canonical event-specific reason code, UTC timestamp, correlation ID, request ID, source/channel and an empty closed metadata object. Organization context is recorded when known. Pre-context global authentication events are the only deliberate `organization_id IS NULL` exception; they cannot carry membership or grant context. Failed sign-in has a null actor and non-identifying subject. Login identifiers, email/usernames, passwords, hashes, salts, credential states, session tokens, cookies, CSRF proofs, raw recovery values and raw sources never enter audit data. State transitions and their audit rows share one transaction, and expiry/revocation events are emitted only for a successful state change.
 
 The event/reason pairs are frozen as follows: sign-in success uses `AUTHENTICATED`; failed sign-in uses `INVALID_CREDENTIALS` or `RATE_LIMITED`; idempotent sign-out uses `SESSION_REVOKED` or `SESSION_ABSENT`; renewal, expiry and revocation use `SESSION_RENEWED`, `SESSION_EXPIRED` and `SESSION_REVOKED`; organization selection uses `CONTEXT_SELECTED`; selection or membership denial uses only the documented inactive, missing-context or non-disclosing resource reason codes.
 
-## Runtime deferrals and review gate
+## Remaining deferrals and review gate
 
-This contract is repository governance and client compatibility, not proof of runtime authorization. Password policy/hashing, credential storage, session persistence, cookie emission, CSRF enforcement, authentication handlers, tenant middleware, rate limiting, account recovery, MFA, OAuth, Mobile authentication, organization CRUD and the full permission matrix require later bounded implementation and independent review. No API consumer may bypass the Common owner or directly access Common tables.
+WP-001 does not implement organization/user/staff/membership administration, public password establishment/change/recovery, invitations, MFA, OAuth, Mobile authentication, devices, full RBAC/permission evaluation, module entitlements, RLS or UI. Runtime configuration requires externally supplied CSRF and throttling HMAC keys; the repository contains only explicit non-production dummy values for isolated local/test use. No API consumer may bypass the Common owner or directly access Common tables. The next action is an independent read-only critical-package review, not commitment or later-package implementation.

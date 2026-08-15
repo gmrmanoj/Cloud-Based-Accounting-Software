@@ -40,3 +40,18 @@
 | Canonical authentication and organization security-audit event envelopes | `SecurityAuditEvent`; event-name, actor/subject and safe-metadata tests |
 | Runtime authentication, sessions, middleware, RBAC and persistence remain deferred | Day 6 architecture boundary; no app or migration path in the Day 6 scope |
 | Fresh worktrees do not require untracked empty future-domain migration directories | migration loader; isolated migration-discovery regression test |
+
+## Revised WP-001 tenant and authentication foundation traceability
+
+| Requirement | Evidence/test |
+|---|---|
+| Trusted tenant context revalidates session, user, organization and membership on every protected request | `tenant-context.ts`; PostgreSQL integration and hostile tenant tests |
+| Request-supplied organization is only a candidate; tenant reads bind the trusted organization and use non-disclosing `404` | `requireTenantResource`; organization-selection and outsider tests |
+| One immutable global local credential per `common.users` identity | WP-001 Common migration constraints/triggers; database negative tests |
+| Argon2id, NFC, blocklist fail-closed policy and automatic rehash | `authentication.ts`; independent password-policy and database sign-in tests |
+| Digest-only 256-bit sessions, 30-minute idle, eight-hour absolute, rotation and five-session maximum | Common migration/service; session lifecycle and concurrent-eviction tests |
+| Session-independent signed CSRF bootstrap and exact-origin controls | `csrf.ts`; `GET /auth/csrf`; API and hostile origin/proxy tests |
+| PostgreSQL-backed identifier/source throttling with no raw keys | throttle table/function/service; multi-instance integration tests |
+| Pre-context Common authentication events reuse append-only `audit_events` without tenant or secret leakage | constrained forward migration; audit catalogue/database tests |
+| Public route, runtime type, OpenAPI and documentation parity | `common-auth-routes.ts`; Common contract/OpenAPI/API tests |
+| Day 9/10 administration, recovery and RBAC remain deferred | scope declaration; architecture boundary tests; complete diff review |

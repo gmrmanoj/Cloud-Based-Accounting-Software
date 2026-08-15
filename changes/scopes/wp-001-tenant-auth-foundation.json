@@ -1,0 +1,102 @@
+{
+  "taskId": "wp-001-tenant-auth-foundation",
+  "branch": "feature/common/wp-001-tenant-auth-foundation",
+  "area": "common",
+  "owner": "Common Core security and tenant foundation",
+  "base": "0c09dab067bae3c5c508488f56ac0cb3d9bccd05",
+  "permittedPaths": [
+    ".env.example",
+    "apps/api/package.json",
+    "apps/api/src/common-auth-routes.ts",
+    "apps/api/src/server.ts",
+    "changes/scopes/wp-001-tenant-auth-foundation.json",
+    "compose.yaml",
+    "database/migrations/common/20260815T000000Z_common_create-tenant-authentication-foundation.sql",
+    "docs/architecture/api-integration-contract-register.md",
+    "docs/architecture/common-api-authentication-organization-contracts.md",
+    "docs/architecture/common-database-schema.md",
+    "docs/architecture/data-dictionary-ownership-register.md",
+    "docs/architecture/governance-registers.md",
+    "docs/architecture/traceability.md",
+    "openapi/v1/platform.openapi.json",
+    "packages/common/package.json",
+    "packages/common/src/authentication.ts",
+    "packages/common/src/csrf.ts",
+    "packages/common/src/index.ts",
+    "packages/common/src/tenant-context.ts",
+    "packages/contracts/src/common-api-validation.ts",
+    "packages/contracts/src/common-api.ts",
+    "pnpm-lock.yaml",
+    "tests/contracts/common-api.test.mjs",
+    "tests/contracts/openapi.test.mjs",
+    "tests/contracts/wp-001-tenant-auth-foundation.test.mjs",
+    "tests/database/common-schema.integration.test.mjs",
+    "tests/development/api-auth.test.mjs",
+    "tests/development/api-health.test.mjs"
+  ],
+  "crossTrack": [
+    {
+      "path": ".env.example",
+      "reason": "Documents non-secret Common authentication runtime configuration and explicit local-only dummy values."
+    },
+    {
+      "path": "apps/api/**",
+      "reason": "Composes the Common-owned tenant and authentication services into the shared HTTP API without moving domain ownership into the composition layer."
+    },
+    {
+      "path": "changes/scopes/wp-001-tenant-auth-foundation.json",
+      "reason": "Required machine-readable scope declaration for the approved WP-001 Common branch."
+    },
+    {
+      "path": "compose.yaml",
+      "reason": "Passes explicit non-production Common authentication configuration into the existing local API composition."
+    },
+    {
+      "path": "docs/architecture/**",
+      "reason": "Records implemented Common credential, session, tenant-context, CSRF, throttling and audit behavior and preserves later-package deferrals."
+    },
+    {
+      "path": "openapi/v1/platform.openapi.json",
+      "reason": "Keeps the public Common authentication and organization API contract aligned with the implemented runtime and adds the CSRF bootstrap."
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "reason": "Records only the approved workspace links needed by API composition and Common contract reuse; no external dependency is added."
+    },
+    {
+      "path": "tests/contracts/**",
+      "reason": "Provides independent positive, negative, hostile and compatibility evidence for the Common security contracts."
+    },
+    {
+      "path": "tests/database/common-schema.integration.test.mjs",
+      "reason": "Verifies the forward Common migration, transactional security state, constraints, concurrency and Git-clean migration reproducibility."
+    },
+    {
+      "path": "tests/development/**",
+      "reason": "Verifies native API route composition, cookie, cache, CSRF, origin, proxy and fail-closed behavior."
+    }
+  ],
+  "contractImpact": "additive implementation of the frozen /api/v1 Common authentication, session, tenant-context, organization-selection and security-audit contracts, plus an additive CSRF bootstrap endpoint",
+  "migrationImpact": "one append-only Common forward migration adds credentials, sessions and authentication throttles and extends the existing audit envelope for reviewed pre-context security events",
+  "compatibility": "additive",
+  "requiredReview": [
+    "independent read-only critical-package review",
+    "Common Core security review",
+    "tenant-isolation review",
+    "database and migration review",
+    "OpenAPI compatibility review"
+  ],
+  "requiredTests": [
+    "pnpm scope:validate",
+    "pnpm migration:validate",
+    "pnpm test:contracts",
+    "pnpm openapi:validate",
+    "pnpm db:test",
+    "pnpm repository:policy",
+    "pnpm format:check",
+    "pnpm lint",
+    "pnpm typecheck",
+    "pnpm verify"
+  ],
+  "status": "active"
+}

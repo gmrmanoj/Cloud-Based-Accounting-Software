@@ -7,13 +7,16 @@
 | Canonical entity/concept | Canonical owner | Consumers | Tenant-key expectation | Integration method | Current status | Planned lifecycle/task range |
 |---|---|---|---|---|---|---|
 | Organization/legal-party/client identity | Common Core | All domains | Tenant root or explicit relationship | Reference ID/API | Common foundation implemented | Common evolution, Days 6–13 |
-| Global user identity | Common Core | All domains | Global identity plus tenant membership | Shared auth contract | Metadata foundation implemented; Day 6 contract frozen; runtime authentication deferred | Days 6–13 |
-| Membership and staff profile | Common Core | All domains | Non-null organization key | Reference ID/API | Relational foundation implemented; Day 6 membership/context contract frozen; runtime deferred | Days 6–13 |
+| Global user identity | Common Core | All domains | Global identity plus tenant membership | Shared auth contract | Metadata foundation and WP-001 authentication binding implemented | WP-001 and later Common evolution |
+| Local credential | Common Core | Common authentication only | Global; exactly one immutable identifier per global user; no organization key | Internal credential service | Argon2id persistence and internal establishment/change policy implemented; no public administration endpoint | WP-001; recovery/MFA later |
+| Opaque web session | Common Core | Web and protected API composition | Global before selection; optional validated organization/membership context after selection | Digest-only Common session service | Idle/absolute expiry, rotation, five-session cap and lifecycle revocation implemented | WP-001; future approved transports later |
+| Authentication throttle | Common Core | Common authentication only | Global pseudonymized identifier/source scope | PostgreSQL transaction | Multi-instance failure windows, cooldown and expiry implemented; no raw identifiers/sources | WP-001 |
+| Membership and staff profile | Common Core | All domains | Non-null organization key | Reference ID/API | Relational foundation plus WP-001 eligible-list/context revalidation implemented; administration deferred | WP-001 and later Common evolution |
 | Shared role/permission infrastructure | Common Core | All domains | Organization-scoped assignments | Shared RBAC contract | Catalogue/relationship foundation implemented | Days 6–13; domain extension later |
 | Branch | Common Core | Accounting, Reporting, Practice, Mobile | Organization-owned | Reference ID/API | Foundation implemented | Common evolution |
 | Shared financial year | Common Core | Accounting, Reporting, Practice, Mobile | Organization-owned | Reference ID/API | Foundation implemented | Common evolution |
 | File/object identity and document metadata | Common Core | All document-producing domains | Organization-owned | Typed domain link plus storage contract | Metadata foundation implemented | Typed links with parent domains |
-| Notification, activity and audit envelope | Common Core | All domains | Organization-owned | Event/API | Foundation implemented | Domain catalogues by phase |
+| Notification, activity and audit envelope | Common Core | All domains | Organization-owned, except constrained pre-context Common authentication events | Event/API | Append-only envelope plus WP-001 authentication/context security events implemented | Domain catalogues by phase |
 | Global search contract/index identity | Common Core | All domains | Tenant-scoped | API/event | Planned, not implemented | Common and integration phases |
 | Accounting-company configuration | Accounting | Reporting, Projection, Mobile | Organization/client legal-party key | API/snapshot | Not implemented | Days 14–91 |
 | Actual books and chart of accounts | Accounting | Reporting, Projection | Organization + book context | Query/snapshot | Not implemented | Days 14–91 |
@@ -41,4 +44,4 @@
 - Reporting is not a ledger. Projection cannot modify actuals. OCR candidates cannot overwrite Common masters without authorized verification.
 - Future integration uses reference IDs, versioned APIs, events, immutable snapshots or explicitly approved imports. Direct cross-domain table access is prohibited.
 
-No table, column, enum, seed, constraint, migration, namespace, generated client or data conversion is created by this register.
+This register records the WP-001 forward migration but is not itself the source of database truth. No production identity, credential, account or secret is seeded.

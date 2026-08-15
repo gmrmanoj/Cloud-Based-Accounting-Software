@@ -8,6 +8,7 @@
     "start": "node --experimental-strip-types src/server.ts"
   },
   "dependencies": {
+    "@platform/common": "workspace:*",
     "@aws-sdk/client-s3": "^3.1106.0",
     "pg": "^8.23.0"
   },

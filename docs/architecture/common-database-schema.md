@@ -18,6 +18,9 @@ Application tables are prohibited in `public`. Namespace creation is a Common pl
 | `organizations` | Tenant root and legal-entity identity; no `organization_id` |
 | `organization_relationships` | Tenant-owned directional provider/client relationships |
 | `users` | Global identity metadata; no `organization_id` |
+| `user_credentials` | One immutable normalized local login per global user with versioned Argon2id metadata; no organization key |
+| `sessions` | Digest-only opaque web sessions with bounded lifetime and optional validated organization/membership context |
+| `authentication_throttles` | PostgreSQL-backed pseudonymized identifier/source failure windows and cooldown state |
 | `memberships` | User membership in an organization |
 | `staff_profiles` | Organization-scoped staff extension of a membership |
 | `client_profiles` | Optional one-to-one extension of the client organization |
@@ -29,7 +32,7 @@ Application tables are prohibited in `public`. Namespace creation is a Common pl
 | `document_access_rules`, `document_releases` | Direct access and auditable release of a specific Common version |
 | `notifications`, `notification_preferences`, `notification_recipients`, `notification_deliveries` | Notification aggregate, preference, recipient state, and delivery attempts |
 | `activity_events` | Permission-filtered operational history |
-| `audit_events` | Append-only evidence with actor and cross-organization grant context |
+| `audit_events` | Append-only evidence with actor/cross-organization context plus constrained global Common authentication events |
 | `outbox_events`, `inbox_receipts` | Transactional event envelope and tenant-scoped idempotency receipt |
 
 The SQL migrations are the exact source for columns, types, nullability, defaults, indexes, checks, and delete behavior. Identifiers are application-generated opaque UUIDv7-compatible values; no UUID extension is required. System times use UTC `timestamptz`, business/effective periods use `date`, states use text plus checks, and mutable roots carry a positive optimistic `version`. Every foreign key has a child-side primary, unique, or ordinary index whose leading columns match the complete foreign-key column list in order; an integration catalogue assertion enforces this convention.
@@ -59,7 +62,13 @@ There is no generic `entity_type/entity_id` document-link table. A future `pract
 
 ## Audit and events
 
-Audit events support exactly four actor forms: a system actor with no user context, a global user without membership context, a same-tenant user/membership without a grant, and a cross-organization user/membership with the matching provider/client grant. The membership candidate key and composite FK prove the membership belongs to the recorded user. Explicit null-complete checks prevent partial context and avoid accidental `NULL` success. Audit rows reject ordinary update/delete operations. No Common or domain foreign key cascades into audit deletion.
+Audit events support exactly four actor forms: a system actor with no user context, a global user without membership context, a same-tenant user/membership without a grant, and a cross-organization user/membership with the matching provider/client grant. The membership candidate key and composite FK prove the membership belongs to the recorded user. Explicit null-complete checks prevent partial context and avoid accidental `NULL` success. WP-001 adds explicit request ID, reason code and source fields and permits `organization_id IS NULL` only for the frozen pre-context Common authentication events; those rows cannot carry membership/grant context and keep both JSON metadata objects empty. Audit rows reject ordinary update/delete operations. No Common or domain foreign key cascades into audit deletion.
+
+## WP-001 credential, session and throttle roots
+
+`user_credentials` is a deliberate global Common security-infrastructure root. Its normalized login identifier remains globally unique in `ACTIVE`, `DISABLED` and `ARCHIVED` states; user binding and identifier are immutable, and ordinary deletion is rejected. The table stores algorithm/version/salt/tag/parameter metadata only and has no organization identifier.
+
+`sessions` stores only the SHA-256 digest of a 256-bit opaque token. Checks enforce a 30-minute idle boundary, an eight-hour absolute boundary from original authentication, coherent rotation/context fields and status-specific revocation timestamps. Organization and membership foreign keys are composite and child-indexed. `authentication_throttles` stores only HMAC pseudonyms for normalized identifiers and sources and uses a database function with row locking for cross-instance failure accounting. Obsolete rows carry explicit expiry for bounded cleanup.
 
 The local migration/API role currently owns the tables, so a privileged role can bypass triggers. Production runtime and migration ownership must later be separated. Activity, notification, outbox, and inbox tables establish persistence contracts only; Day 4 implements no workers or delivery behavior.
 
@@ -91,4 +100,4 @@ The repository validator uses fail-closed lexical scanning for line and nested b
 
 ## Runtime impact
 
-Day 4 adds no authentication workflow, API endpoint, UI, mobile behavior, Practice workflow, Accounting book/voucher/ledger/inventory table, document upload, notification worker, outbox publisher, or inbox consumer. Existing accounting invariants and Client Portal restrictions are unchanged.
+Revised WP-001 adds the bounded Common browser authentication/tenant foundation described above. It adds no organization/user administration, MFA, recovery, OAuth, Mobile authentication, full RBAC, RLS, UI, Practice workflow, Accounting book/voucher/ledger/inventory table, document upload, notification worker, outbox publisher or inbox consumer. Existing accounting invariants and Client Portal restrictions are unchanged.

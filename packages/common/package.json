@@ -1,1 +1,7 @@
-{ "name": "@platform/common", "private": true, "version": "0.1.0", "type": "module" }
+{
+  "name": "@platform/common",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.ts"
+}

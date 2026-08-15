@@ -63,8 +63,8 @@ test("state-changing browser operations require CSRF while sign-out permits an a
   assert.deepEqual(api.paths["/auth/sign-out"].post.security, [{ cookieSession: [] }, {}]);
   assert.match(api.paths["/auth/sign-out"].post.description, /present, invalid, expired, revoked and absent/i);
   assert.equal(api.components.parameters.CsrfToken.required, true);
-  assert.match(api.components.parameters.CsrfToken.description, /independently of the authentication session/i);
-  assert.match(api.components.parameters.CsrfToken.description, /same-origin application bootstrap/i);
+  assert.match(api.components.parameters.CsrfToken.description, /session-independent/i);
+  assert.match(api.components.parameters.CsrfToken.description, /GET \/auth\/csrf after exact same-origin/i);
   for (const clearingRule of ["__Host-platform_session", "Max-Age=0", "Expires", "Path=/", "host-only", "SameSite=Lax"]) {
     assert.match(api.components.headers.ClearedSessionCookie.description, new RegExp(clearingRule, "i"));
   }

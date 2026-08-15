@@ -388,7 +388,8 @@ test("problem details are closed, URI-safe and status/code deterministic", () =>
     404: ["RESOURCE_NOT_FOUND"],
     409: ["STATE_CONFLICT"],
     422: ["VALIDATION_FAILED"],
-    429: ["RATE_LIMITED"]
+    429: ["RATE_LIMITED"],
+    500: ["INTERNAL_ERROR"]
   };
   assert.deepEqual(PROBLEM_CODES_BY_STATUS, expectedProblemCodes);
   for (const [statusText, codes] of Object.entries(expectedProblemCodes)) {
@@ -681,7 +682,12 @@ test("opaque-cookie and CSRF contracts are explicit without exposing transport v
     sessionIndependent: true,
     obtainedFromSameOriginBootstrap: true,
     validatedWhenSessionAbsent: true,
-    runtimeIssuanceDeferred: true
+    defaultLifetimeSeconds: 900,
+    maximumLifetimeSeconds: 1800,
+    randomBits: 256,
+    responseHeader: "X-CSRF-Token",
+    responseBodyExcluded: true,
+    runtimeIssuanceDeferred: false
   });
   assert.equal(containsProhibitedPublicField({ nested: { passwordHash: null } }), true);
 });
@@ -758,7 +764,7 @@ test("all independent fail-open review probes now fail closed", () => {
   });
 });
 
-test("contract documentation freezes tenant non-disclosure, strict expiry and runtime deferrals", async () => {
+test("contract documentation records WP-001 tenant non-disclosure, strict expiry and bounded deferrals", async () => {
   const document = await readFile("docs/architecture/common-api-authentication-organization-contracts.md", "utf8");
   for (const phrase of [
     "Authentication is necessary but never sufficient",
@@ -766,7 +772,8 @@ test("contract documentation freezes tenant non-disclosure, strict expiry and ru
     "explicit server reference time",
     "Cross-tenant lookup returns the same non-disclosing `404`",
     "cannot grant membership or elevate permissions",
-    "adds no handler",
-    "separately reviewed forward migration"
+    "30-minute idle expiry",
+    "eight-hour absolute expiry",
+    "does not implement organization/user/staff/membership administration"
   ]) assert.match(document, new RegExp(phrase, "i"));
 });

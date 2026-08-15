@@ -5,10 +5,26 @@
   "paths": {
     "/health/live": { "get": { "operationId": "getLiveness", "description": "Anonymous process liveness check with no dependency or sensitive-detail disclosure.", "responses": { "200": { "description": "Process is responsive" } } } },
     "/health/ready": { "get": { "operationId": "getReadiness", "description": "Anonymous dependency readiness check with no infrastructure-detail disclosure.", "responses": { "200": { "description": "Required local dependencies are ready" }, "503": { "description": "A required dependency is unavailable" } } } },
+    "/auth/csrf": {
+      "get": {
+        "operationId": "bootstrapCsrfProof",
+        "description": "Issues a signed, session-independent CSRF proof after exact same-origin browser evidence validation. The proof is returned only in X-CSRF-Token, expires after 15 minutes by default, never exceeds 30 minutes, and is not a credential.",
+        "security": [],
+        "parameters": [{ "$ref": "#/components/parameters/CorrelationId" }],
+        "responses": {
+          "204": {
+            "description": "CSRF proof issued without a response body",
+            "headers": { "X-CSRF-Token": { "$ref": "#/components/headers/CsrfProof" } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequestProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
+        }
+      }
+    },
     "/auth/sign-in": {
       "post": {
         "operationId": "signIn",
-        "description": "Authenticates a normalized login identifier using a generic invalid-credentials response. A runtime adapter sets only the opaque HttpOnly session cookie and never returns session tokens in JSON.",
+        "description": "Authenticates a normalized global login identifier using PostgreSQL-backed equivalent throttling and a generic invalid-credentials response. Success creates an opaque digest-only session with null active organization, sets only the HttpOnly cookie, and never returns session tokens in JSON.",
         "security": [],
         "parameters": [
           { "$ref": "#/components/parameters/CorrelationId" },
@@ -27,7 +43,8 @@
           "400": { "$ref": "#/components/responses/BadRequestProblem" },
           "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
           "422": { "$ref": "#/components/responses/ValidationProblem" },
-          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+          "429": { "$ref": "#/components/responses/RateLimitProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -45,7 +62,9 @@
             "description": "Session is absent or revoked",
             "headers": { "Set-Cookie": { "$ref": "#/components/headers/ClearedSessionCookie" } }
           },
-          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+          "400": { "$ref": "#/components/responses/BadRequestProblem" },
+          "429": { "$ref": "#/components/responses/RateLimitProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -61,14 +80,15 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
           },
           "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
-          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
     "/auth/session/renew": {
       "post": {
         "operationId": "renewSession",
-        "description": "Rotates or renews the server-managed opaque session without returning bearer, access or refresh tokens in JSON.",
+        "description": "Atomically rotates the server-managed opaque session, immediately invalidates the replaced token, preserves the original eight-hour absolute expiry, and returns no bearer, access or refresh token in JSON.",
         "security": [{ "cookieSession": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/CorrelationId" },
@@ -82,7 +102,8 @@
           },
           "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
           "403": { "$ref": "#/components/responses/ForbiddenProblem" },
-          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+          "429": { "$ref": "#/components/responses/RateLimitProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -102,6 +123,7 @@
         "responses": {
           "200": {
             "description": "Updated principal and active organization context",
+            "headers": { "Set-Cookie": { "$ref": "#/components/headers/SessionCookie" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthenticatedPrincipal" } } }
           },
           "400": { "$ref": "#/components/responses/BadRequestProblem" },
@@ -110,7 +132,8 @@
           "404": { "$ref": "#/components/responses/NotFoundProblem" },
           "409": { "$ref": "#/components/responses/ConflictProblem" },
           "422": { "$ref": "#/components/responses/ValidationProblem" },
-          "429": { "$ref": "#/components/responses/RateLimitProblem" }
+          "429": { "$ref": "#/components/responses/RateLimitProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -126,7 +149,8 @@
             "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/OrganizationSummary" } } } }
           },
           "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
-          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -145,7 +169,8 @@
             "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/MembershipSummary" } } } }
           },
           "401": { "$ref": "#/components/responses/UnauthorizedProblem" },
-          "403": { "$ref": "#/components/responses/ForbiddenProblem" }
+          "403": { "$ref": "#/components/responses/ForbiddenProblem" },
+          "500": { "$ref": "#/components/responses/InternalProblem" }
         }
       }
     },
@@ -183,11 +208,12 @@
     "parameters": {
       "IdempotencyKey": { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "minLength": 16 } },
       "CorrelationId": { "name": "X-Correlation-ID", "in": "header", "required": false, "description": "Optional caller correlation value. The server validates or replaces it and always resolves a request ID.", "schema": { "$ref": "#/components/schemas/CorrelationId" } },
-      "CsrfToken": { "name": "X-CSRF-Token", "in": "header", "required": true, "description": "Signed, bounded proof obtained from the same-origin application bootstrap and retained independently of the authentication session. Runtime validation uses the CSRF proof, its expiry and same-origin request evidence even when the session cookie is absent; cross-site callers cannot read the bootstrap value or set this header. It is never returned in a public JSON contract or audit payload.", "schema": { "type": "string", "minLength": 16, "writeOnly": true } }
+      "CsrfToken": { "name": "X-CSRF-Token", "in": "header", "required": true, "description": "Signed, 256-bit-random, 15-minute session-independent proof obtained from GET /auth/csrf after exact same-origin evidence validation. Runtime verifies the signature, issue/expiry bounds and same-origin evidence even when the session cookie is absent. The proof never appears in a JSON response, log or audit payload.", "schema": { "type": "string", "minLength": 80, "maxLength": 512, "writeOnly": true } }
     },
     "headers": {
-      "SessionCookie": { "description": "Sets the opaque HttpOnly session cookie using the documented Secure-in-production, SameSite=Lax, Path=/ and bounded-lifetime posture.", "schema": { "type": "string" } },
-      "ClearedSessionCookie": { "description": "Clears __Host-platform_session with an empty value, Max-Age=0 and an Expires date in the past, preserving Path=/, host-only Domain behavior, HttpOnly, Secure in production and SameSite=Lax.", "schema": { "type": "string" } }
+      "SessionCookie": { "description": "Sets __Host-platform_session to a cryptographically random opaque 256-bit value. The cookie is HttpOnly, host-only with no Domain, Path=/, SameSite=Lax, Secure in production, and bounded by a 30-minute idle and original eight-hour absolute server expiry.", "schema": { "type": "string" } },
+      "ClearedSessionCookie": { "description": "Clears __Host-platform_session with an empty value, Max-Age=0 and an Expires date in the past, preserving Path=/, host-only Domain behavior, HttpOnly, Secure in production and SameSite=Lax.", "schema": { "type": "string" } },
+      "CsrfProof": { "description": "Signed session-independent CSRF proof. Cache-Control is no-store and no ordinary response body contains this value.", "schema": { "type": "string", "minLength": 80, "maxLength": 512 } }
     },
     "responses": {
       "BadRequestProblem": { "description": "Malformed request syntax or shape", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/BadRequestProblemDetails" } } } },
@@ -196,7 +222,8 @@
       "NotFoundProblem": { "description": "Resource is not visible inside the validated active organization context; cross-tenant existence is not disclosed", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/NotFoundProblemDetails" } } } },
       "ConflictProblem": { "description": "The requested state transition conflicts with current server state", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ConflictProblemDetails" } } } },
       "ValidationProblem": { "description": "Request syntax was accepted but semantic validation failed", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ValidationProblemDetails" } } } },
-      "RateLimitProblem": { "description": "The caller exceeded a bounded authentication or context-selection rate limit", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/RateLimitProblemDetails" } } } }
+      "RateLimitProblem": { "description": "The caller exceeded a bounded authentication or context-selection rate limit", "headers": { "Retry-After": { "schema": { "type": "integer", "minimum": 1 } } }, "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/RateLimitProblemDetails" } } } },
+      "InternalProblem": { "description": "A generic internal failure with no diagnostic or account disclosure", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/InternalProblemDetails" } } } }
     },
     "schemas": {
       "OpaqueId": { "type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "description": "Canonical lowercase opaque UUID." },
@@ -215,7 +242,7 @@
         "properties": {
           "type": { "type": "string", "format": "uri-reference", "minLength": 1, "maxLength": 2048 },
           "title": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?=.*\\S).+$" },
-          "status": { "type": "integer", "enum": [400, 401, 403, 404, 409, 422, 429] },
+          "status": { "type": "integer", "enum": [400, 401, 403, 404, 409, 422, 429, 500] },
           "detail": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(?=.*\\S).+$" },
           "instance": { "type": "string", "format": "uri-reference", "minLength": 1, "maxLength": 2048 },
           "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" },
@@ -232,6 +259,7 @@
       "ConflictProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 409 }, "code": { "const": "STATE_CONFLICT" } } }] },
       "ValidationProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 422 }, "code": { "const": "VALIDATION_FAILED" } } }] },
       "RateLimitProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 429 }, "code": { "const": "RATE_LIMITED" } } }] },
+      "InternalProblemDetails": { "allOf": [{ "$ref": "#/components/schemas/ProblemDetails" }, { "properties": { "status": { "const": 500 }, "code": { "const": "INTERNAL_ERROR" } } }] },
       "UserStatus": { "type": "string", "enum": ["ACTIVE", "DISABLED", "ARCHIVED"] },
       "OrganizationStatus": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"] },
       "MembershipStatus": { "type": "string", "enum": ["INVITED", "ACTIVE", "SUSPENDED", "ENDED"] },

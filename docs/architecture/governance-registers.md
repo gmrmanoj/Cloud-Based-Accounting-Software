@@ -6,15 +6,15 @@
 | Register/manual | Owner | Planned lifecycle | Current status | Planned range/maturity |
 |---|---|---|---|---|
 | Master Architecture and Scope | Platform architecture owner | Decision → review → ADR-controlled revision | Started by Day 5 | Days 1–13; maintained thereafter |
-| Common Core and Module Entitlement | Common Core architecture owner | Design → implement → package validation | Boundary recorded; entitlement not implemented | Common Days 6–13; entitlement Days 287–298 |
+| Common Core and Module Entitlement | Common Core architecture owner | Design → implement → package validation | WP-001 tenant/authentication foundation implemented; entitlement not implemented | WP-001; entitlement Days 287–298 |
 | Accounting and TB Integrity | Accounting architecture owner | Design → implementation → reconciliation → close | Boundary only | Days 14–91 |
 | Financial Statement Preparation | Financial Reporting architecture owner | Samples → mappings → adjustments → approval/finalization | Boundary only | Days 92–121 |
 | Financial Projection and Scenario | Financial Projection architecture owner | Samples → assumptions → deterministic model → sensitivity approval | Boundary only | Days 122–139 |
 | OCR Company Document Preparation | Company Documents and OCR architecture owner | Template → extraction → human verification → versioned output | Boundary only | Days 192–206 |
 | Data Dictionary and Ownership | Data governance owner | Register → field-level elaboration → compatibility review | Architecture register started | All phases |
-| API and Integration Contracts | Contract governance owner | Propose → version → implement → compatibility/deprecation | Common authentication and organization-context `v1` frozen Day 6; runtime and domain contracts deferred | Day 6 onward; integration Days 263–286 |
+| API and Integration Contracts | Contract governance owner | Propose → version → implement → compatibility/deprecation | Common authentication and organization-context `v1` frozen Day 6 and implemented by WP-001; domain contracts deferred | WP-001 onward; integration Days 263–286 |
 | Permissions and Approval Matrix | Security architecture owner | Threat/role design → implementation → access review | Principles only | Common then each domain |
-| Audit Event Catalogue | Audit governance owner | Define → implement → retention/verification | Envelope foundation exists; domain catalogues deferred | Each domain phase |
+| Audit Event Catalogue | Audit governance owner | Define → implement → retention/verification | Common authentication/context events persisted by WP-001; domain catalogues deferred | WP-001 and each domain phase |
 | Validation and Reconciliation | Validation governance owner | Rules → fixtures → automated acceptance → operational evidence | Gate identified | Accounting onward |
 | Sample, Template and Version | Sample and template governance owner | Representative sample approval → version control → regression gate | Gate identified; no specialist samples invented | Reporting, Projection and OCR phases |
 | Testing and Acceptance | Quality governance owner | Plan → automated/manual evidence → release regression | Existing repository verification applies | Every task day |
