@@ -17,6 +17,224 @@ export type OrganizationStatus = (typeof ORGANIZATION_STATUSES)[number];
 export const SESSION_STATUSES = ["ACTIVE", "EXPIRED", "REVOKED"] as const;
 export type SessionStatus = (typeof SESSION_STATUSES)[number];
 
+export const STAFF_STATUSES = ["ACTIVE", "INACTIVE", "ARCHIVED"] as const;
+export type StaffStatus = (typeof STAFF_STATUSES)[number];
+
+export const ROLE_STATUSES = ["ACTIVE", "INACTIVE", "ARCHIVED"] as const;
+export type RoleStatus = (typeof ROLE_STATUSES)[number];
+
+export const COMMON_PERMISSION_CATALOGUE = [
+  "common.organization.read",
+  "common.organization.edit",
+  "common.organization.admin",
+  "common.membership.read",
+  "common.membership.create",
+  "common.membership.edit",
+  "common.membership.assign",
+  "common.membership.admin",
+  "common.staff.read",
+  "common.staff.create",
+  "common.staff.edit",
+  "common.staff.assign",
+  "common.staff.admin",
+  "common.role.read",
+  "common.role.create",
+  "common.role.edit",
+  "common.role.assign",
+  "common.role.admin",
+  "common.permission.read",
+  "common.permission.review",
+  "common.permission.assign"
+] as const;
+export type CommonPermissionKey = (typeof COMMON_PERMISSION_CATALOGUE)[number];
+
+export const PROTECTED_ROLE_KEYS = ["organization_owner", "organization_admin"] as const;
+export type ProtectedRoleKey = (typeof PROTECTED_ROLE_KEYS)[number];
+
+export const PROTECTED_ROLE_PERMISSION_MAPPINGS = {
+  organization_owner: COMMON_PERMISSION_CATALOGUE,
+  organization_admin: COMMON_PERMISSION_CATALOGUE.filter(
+    (permissionKey) => permissionKey !== "common.organization.admin"
+  )
+} as const satisfies Record<ProtectedRoleKey, readonly CommonPermissionKey[]>;
+
+export interface VersionedAdministrationResource {
+  id: Uuid;
+  version: number;
+  createdAt: IsoUtcTimestamp;
+  updatedAt: IsoUtcTimestamp;
+}
+
+export interface OrganizationAdministrationView extends VersionedAdministrationResource {
+  code: string;
+  legalName: string;
+  displayName: string;
+  timezone: string;
+  defaultCurrency: string;
+  status: OrganizationStatus;
+}
+
+export interface MembershipAdministrationView extends VersionedAdministrationResource {
+  organizationId: Uuid;
+  userId: Uuid;
+  status: MembershipStatus;
+  joinedOn: string;
+  endedOn: string | null;
+  administrativeReference: string | null;
+}
+
+export interface StaffAdministrationView extends VersionedAdministrationResource {
+  organizationId: Uuid;
+  membershipId: Uuid;
+  staffCode: string;
+  jobTitle: string | null;
+  status: StaffStatus;
+}
+
+export interface RoleAdministrationView extends VersionedAdministrationResource {
+  organizationId: Uuid;
+  roleKey: string;
+  displayName: string;
+  status: RoleStatus;
+  protected: boolean;
+  permissionKeys: CommonPermissionKey[];
+}
+
+export interface PermissionCatalogueEntry {
+  permissionKey: CommonPermissionKey;
+  domainName: "common";
+  resourceName: string;
+  actionName: string;
+  description: string;
+}
+
+export interface OrganizationPatchRequest {
+  expectedVersion: number;
+  legalName?: string;
+  displayName?: string;
+  timezone?: string;
+  defaultCurrency?: string;
+}
+
+export interface OrganizationStatusRequest {
+  expectedVersion: number;
+  status: "INACTIVE" | "ARCHIVED";
+}
+
+export interface MembershipPatchRequest {
+  expectedVersion: number;
+  administrativeReference: string | null;
+}
+
+export interface MembershipStatusRequest {
+  expectedVersion: number;
+  status: "ACTIVE" | "SUSPENDED" | "ENDED";
+}
+
+export interface StaffCreateRequest {
+  membershipId: Uuid;
+  expectedMembershipVersion: number;
+  staffCode: string;
+  jobTitle?: string;
+}
+
+export interface StaffPatchRequest {
+  expectedVersion: number;
+  staffCode?: string;
+  jobTitle?: string | null;
+}
+
+export interface StaffStatusRequest {
+  expectedVersion: number;
+  status: StaffStatus;
+}
+
+export interface RoleCreateRequest {
+  roleKey: string;
+  displayName: string;
+}
+
+export interface RolePatchRequest {
+  expectedVersion: number;
+  displayName: string;
+}
+
+export interface RoleStatusRequest {
+  expectedVersion: number;
+  status: RoleStatus;
+}
+
+export interface RolePermissionMutationRequest {
+  expectedVersion: number;
+}
+
+export interface MembershipRoleMutationRequest {
+  expectedMembershipVersion: number;
+  expectedRoleVersion: number;
+}
+
+export interface OwnershipTransferRequest {
+  replacementMembershipId: Uuid;
+  expectedOwnerMembershipVersion: number;
+  expectedReplacementMembershipVersion: number;
+  expectedOwnerRoleVersion: number;
+}
+
+export const ADMINISTRATION_AUDIT_EVENT_NAMES = [
+  "user.created",
+  "user.credential.established",
+  "user.status.changed",
+  "organization.created",
+  "organization.updated",
+  "organization.status.changed",
+  "organization.reactivated",
+  "membership.provisioned",
+  "membership.updated",
+  "membership.status.changed",
+  "staff.created",
+  "staff.updated",
+  "staff.status.changed",
+  "role.created",
+  "role.updated",
+  "role.status.changed",
+  "role.permission.assigned",
+  "role.permission.removed",
+  "role.assignment.assigned",
+  "role.assignment.removed",
+  "organization.owner.bootstrapped",
+  "organization.owner.transferred",
+  "organization.owner.protection_denied",
+  "authorization.permission.denied",
+  "administration.mutation.denied"
+] as const;
+export type AdministrationAuditEventName = (typeof ADMINISTRATION_AUDIT_EVENT_NAMES)[number];
+
+/** Separate from the frozen SecurityAuditEvent union. Values are deliberately non-identifying. */
+export interface SafeAdministrationAuditMetadata {
+  changedFields?: string[];
+  fromStatus?: string;
+  toStatus?: string;
+  expectedVersion?: number;
+  newVersion?: number;
+  relatedIds?: Uuid[];
+}
+
+export interface AdministrationAuditEvent {
+  eventName: AdministrationAuditEventName;
+  organizationId: Uuid | null;
+  actorUserId: Uuid | null;
+  actorMembershipId?: Uuid;
+  targetType: "USER" | "ORGANIZATION" | "MEMBERSHIP" | "STAFF" | "ROLE" | "AUTHORIZATION";
+  targetId?: Uuid;
+  outcome: "SUCCEEDED" | "DENIED";
+  reasonCode: string;
+  occurredAt: IsoUtcTimestamp;
+  correlationId: CorrelationId;
+  requestId: RequestId;
+  source: SecurityAuditSource;
+  safeMetadata: SafeAdministrationAuditMetadata;
+}
+
 export interface RequestCorrelation {
   requestId: RequestId;
   correlationId: CorrelationId;

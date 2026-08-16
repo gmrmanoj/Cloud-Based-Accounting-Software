@@ -5,4 +5,5 @@ export interface RequestContext { actorUserId: OpaqueId; activeOrganizationId: O
 
 export * from "./authentication.ts";
 export * from "./csrf.ts";
+export * from "./organization-rbac.ts";
 export * from "./tenant-context.ts";

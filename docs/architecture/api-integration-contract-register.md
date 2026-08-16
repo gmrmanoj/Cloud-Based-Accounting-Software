@@ -1,14 +1,15 @@
 # API and Integration Contract Register
 
 - Owner: Shared contract governance with the named domain owner
-- Status: Architecture register; revised WP-001 implements the Day 6 Common authentication and organization-context contracts
+- Status: Architecture register; revised WP-001 implements frozen authentication/context and revised WP-002 implements bounded Common administration/RBAC
 - Version rule: Cross-domain contracts are versioned and cannot bypass the canonical owner
 
 | Contract | Accountable owner | Consumers | Direction | Class | Integration method | Tenant context | Authorization responsibility | Version status | Current implementation status | Planned task range |
 |---|---|---|---|---|---|---|---|---|---|---|
 | API liveness/readiness | Common Core | Operations | Operations → Common Core API | Query | Versioned REST API | No business data | Common Core operational policy | `v1` — active | Implemented — Day 3 | Existing Day 3 |
 | Common authentication/session | Common Core | Web and enabled domains; future Mobile adapter | Clients/domains → Common Core | Command/query | Versioned REST API | Derived from revalidated opaque server session | Common Core | `v1` — implemented by WP-001 | Local credential, session, CSRF, throttling and frozen browser routes implemented; MFA/recovery/Mobile deferred | WP-001 (original Days 7–8) |
-| Organization/membership context | Common Core | All clients and enabled domains | Clients/domains → Common Core | Command/query | Versioned REST API | Server-resolved active membership | Common Core | `v1` — implemented by WP-001 | Eligible-list, explicit selection, token rotation and protected-request revalidation implemented; administration/RBAC deferred | WP-001; authorization extension later |
+| Organization/membership context | Common Core | All clients and enabled domains | Clients/domains → Common Core | Command/query | Versioned REST API | Server-resolved active membership | Common Core | `v1` — implemented by WP-001 | Eligible-list, explicit selection, token rotation and protected-request revalidation implemented | WP-001 |
+| Common organization administration and RBAC | Common Core | Web composition and later authorized domains | Clients/domains → Common Core | Command/query | Versioned REST API plus internal trusted platform services | Revalidated active session, organization, membership and staff | Common Core exact permission plus existing trusted scope | `v1` — implemented by WP-002 | 21-key catalogue, post-lock protected-activation/delegation guards, canonical administrative references, exact known-conflict mapping, ownership and session effects implemented; no invitation or future-domain logic | WP-002 (original Days 9–10) |
 | Module entitlement evaluation | Common Core | Shared composition and enabled domains | Consumers → Common Core | Query | Configuration/API | Organization/deployment | Common Core | Unversioned — prospective contract | Planned — not implemented | Days 287–298 |
 | Accounting posting command | Accounting | Authorized Web and Mobile clients | Authorized clients → Accounting | Command | Versioned REST API | Organization/book/FY | Accounting with shared RBAC | Unversioned — prospective contract | Planned — not implemented | Days 14–91 |
 | Accounting Trial Balance snapshot | Accounting | Financial Reporting and Financial Projection | Accounting → Reporting/Projection | Immutable snapshot/query | API/immutable snapshot | Organization/book/FY/version | Accounting | Unversioned — prospective contract | Planned — not implemented | Days 14–91 |
@@ -33,6 +34,6 @@
 - Common does not depend on domain contracts. Direct Practice↔Accounting and other cross-domain database dependencies are prohibited.
 - Common Core owns shared client/legal-party identity, financial-year references, file/storage identity and metadata, and the immutable audit envelope. Accounting separately owns Accounting company configuration, accounting periods and book-close controls. Each domain separately owns the meaning and workflow of its documents and its meaningful event catalogue; those contracts are registered under that single domain owner when their parent records exist.
 - Each row names one accountable owner. Consumers, composition packages and authorization collaborators do not become co-owners.
-- Common authentication, principal, membership and active-organization contracts were frozen on Day 6 and implemented by revised WP-001. Domain contracts and the later permission matrix remain scheduled work.
+- Common authentication, principal, membership and active-organization contracts were frozen on Day 6 and implemented by revised WP-001. Revised WP-002 adds a separate administration/RBAC contract without changing the frozen authentication/session union. Domain permissions and module entitlement remain scheduled work.
 
-WP-001 composes Common-owned HTTP handlers and PostgreSQL services for the frozen browser lifecycle. It does not move ownership into the API composition layer or create domain authorization.
+WP-001 composes Common-owned HTTP handlers and PostgreSQL services for the frozen browser lifecycle. WP-002 composes only its declared administration routes and delegates all authority decisions to Common-owned PostgreSQL services. Neither moves ownership into the API composition layer or creates domain business authorization.

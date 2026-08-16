@@ -13,12 +13,19 @@ import {
   createCommonAuthenticationRouter,
   createPostgresCommonDatabase
 } from "../../apps/api/src/common-auth-routes.ts";
+import { createCommonAdministrationRouter } from "../../apps/api/src/common-administration-routes.ts";
 import {
   CommonAuthenticationService,
+  CommonOrganizationRbacService,
   digestSessionToken,
   hashPassword,
+  issueCsrfProof,
   pseudonymizeThrottleKey
 } from "../../packages/common/src/index.ts";
+import {
+  COMMON_PERMISSION_CATALOGUE,
+  PROTECTED_ROLE_PERMISSION_MAPPINGS
+} from "../../packages/contracts/src/index.ts";
 
 const composeFile = "compose.yaml";
 const project = `day4-db-it-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -999,13 +1006,13 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
         assertCommandSucceeded(result, `Concurrent migration runner ${index + 1}`);
       }
       assert.deepEqual(
-        concurrentMigrations.map((result) => /5 known, (\d+) applied/.exec(result.stdout)?.[1]).sort(),
-        ["0", "5"],
+        concurrentMigrations.map((result) => /6 known, (\d+) applied/.exec(result.stdout)?.[1]).sort(),
+        ["0", "6"],
         "Concurrent migration runners did not serialize into one application and one no-op."
       );
       const noOpMigration = await migrate(environment, port);
       assertCommandSucceeded(noOpMigration, "Migration no-op verification");
-      assert.match(noOpMigration.stdout, /5 known, 0 applied/);
+      assert.match(noOpMigration.stdout, /6 known, 0 applied/);
 
       assert.equal(await query(environment, "SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM information_schema.schemata WHERE schema_name IN ('common','practice','accounting');"), "accounting,common,practice");
       assert.equal(await query(environment, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';"), "0");
@@ -1058,7 +1065,13 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
           );
       `), "0");
       const ledgerBefore = await query(environment, "SELECT string_agg(migration_id, ',' ORDER BY migration_id) FROM common.schema_migrations;");
-      assert.equal(ledgerBefore.split(",").length, 5);
+      assert.equal(ledgerBefore.split(",").length, 6);
+      assert.equal(
+        await query(environment, "SELECT string_agg(permission_key, ',' ORDER BY created_at, permission_key) FROM common.permission_catalog;"),
+        COMMON_PERMISSION_CATALOGUE.toSorted().join(",")
+      );
+      assert.equal(await query(environment, "SELECT count(*) FROM common.permission_catalog;"), "21");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.permission_catalog WHERE permission_key LIKE 'common.audit.%' OR permission_key = 'common.permission.admin';"), "0");
 
       await query(environment, seedSql);
       assert.equal(await query(environment, "SELECT count(*) FROM common.organizations;"), "2");
@@ -2020,6 +2033,2584 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
         assert.equal(await query(environment, `SELECT failure_count FROM common.authentication_throttles WHERE throttle_scope = '${candidate.scope}' AND key_digest = decode('${candidate.digest.toString("hex")}', 'hex');`), "1");
       }
 
+      const rbac = new CommonOrganizationRbacService({ database });
+      const wp002Evidence = (timestamp, suffix) => ({
+        requestId: `wp002-request-${suffix}`,
+        correlationId: `wp002-correlation-${suffix}`,
+        referenceTime: new Date(timestamp),
+        source: "SYSTEM"
+      });
+      const insertContextSession = async ({ userId, organizationId, membershipId, timestamp, fill }) => {
+        const sessionId = randomUUID();
+        const issuedAt = new Date(timestamp);
+        const idleExpiresAt = new Date(issuedAt.getTime() + 30 * 60 * 1_000);
+        const absoluteExpiresAt = new Date(issuedAt.getTime() + 8 * 60 * 60 * 1_000);
+        await wp001Pool.query(
+          `INSERT INTO common.sessions (
+             id, user_id, token_digest, status, authenticated_at, issued_at, last_seen_at,
+             idle_expires_at, absolute_expires_at, active_organization_id,
+             active_membership_id, active_organization_selected_at
+           ) VALUES (
+             $1::uuid, $2::uuid, $3::bytea, 'ACTIVE', $4::timestamptz, $4::timestamptz,
+             $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::uuid, $8::uuid, $4::timestamptz
+           )`,
+          [sessionId, userId, Buffer.alloc(32, fill), issuedAt.toISOString(), idleExpiresAt.toISOString(), absoluteExpiresAt.toISOString(), organizationId, membershipId]
+        );
+        return sessionId;
+      };
+      const insertAuthenticatedContextSession = async ({ userId, organizationId, membershipId, timestamp, fill }) => {
+        const sessionId = randomUUID();
+        const sessionToken = Buffer.alloc(32, fill).toString("base64url");
+        const issuedAt = new Date(timestamp);
+        const idleExpiresAt = new Date(issuedAt.getTime() + 30 * 60 * 1_000);
+        const absoluteExpiresAt = new Date(issuedAt.getTime() + 8 * 60 * 60 * 1_000);
+        await wp001Pool.query(
+          `INSERT INTO common.sessions (
+             id, user_id, token_digest, status, authenticated_at, issued_at, last_seen_at,
+             idle_expires_at, absolute_expires_at, active_organization_id,
+             active_membership_id, active_organization_selected_at
+           ) VALUES (
+             $1::uuid, $2::uuid, $3::bytea, 'ACTIVE', $4::timestamptz, $4::timestamptz,
+             $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::uuid, $8::uuid, $4::timestamptz
+           )`,
+          [
+            sessionId,
+            userId,
+            digestSessionToken(sessionToken),
+            issuedAt.toISOString(),
+            idleExpiresAt.toISOString(),
+            absoluteExpiresAt.toISOString(),
+            organizationId,
+            membershipId
+          ]
+        );
+        return { sessionId, sessionToken };
+      };
+      const tenantContext = ({ userId, organizationId, membershipId, sessionId, timestamp, suffix }) => ({
+        authenticatedUserId: userId,
+        sessionId,
+        activeOrganizationId: organizationId,
+        actingMembershipId: membershipId,
+        requestId: `wp002-request-${suffix}`,
+        correlationId: `wp002-correlation-${suffix}`,
+        referenceTime: new Date(timestamp)
+      });
+      const assertAuditedMutationNotFound = async ({ context, targetType, suppliedIdentifiers, operation }) => {
+        await assert.rejects(operation(), { status: 404, code: "RESOURCE_NOT_FOUND" });
+        const audits = await wp001Pool.query(
+          `SELECT
+             organization_id::text AS "organizationId",
+             actor_user_id::text AS "actorUserId",
+             actor_membership_id::text AS "actorMembershipId",
+             action,
+             outcome,
+             correlation_id AS "correlationId",
+             request_id AS "requestId",
+             reason_code AS "reasonCode",
+             source,
+             target_type AS "targetType",
+             target_id::text AS "targetId",
+             change_summary AS "changeSummary",
+             source_metadata AS "sourceMetadata"
+           FROM common.audit_events
+           WHERE request_id = $1
+             AND action = 'administration.mutation.denied'`,
+          [context.requestId]
+        );
+        assert.deepEqual(audits.rows, [{
+          organizationId: context.activeOrganizationId,
+          actorUserId: context.authenticatedUserId,
+          actorMembershipId: context.actingMembershipId,
+          action: "administration.mutation.denied",
+          outcome: "DENIED",
+          correlationId: context.correlationId,
+          requestId: context.requestId,
+          reasonCode: "RESOURCE_NOT_FOUND",
+          source: "WEB",
+          targetType,
+          targetId: null,
+          changeSummary: {},
+          sourceMetadata: {}
+        }]);
+        const serialized = JSON.stringify(audits.rows);
+        for (const suppliedIdentifier of suppliedIdentifiers) {
+          assert.equal(serialized.includes(suppliedIdentifier), false, "A denial audit retained an unvalidated supplied identifier.");
+        }
+        assert.doesNotMatch(serialized, /email|username|credential|password|token|cookie|csrf|secret|sourceAddress/i);
+      };
+
+      const foundation = await rbac.createOrganization({
+        code: "wp002-test",
+        legalName: "WP-002 Test Organization",
+        displayName: "WP-002 Test",
+        timezone: "Asia/Kathmandu",
+        defaultCurrency: "NPR",
+        firstOwnerUserId: "00000000-0000-7000-8000-0000000000c1",
+        expectedFirstOwnerUserVersion: 1,
+        staffCode: "OWNER-001",
+        jobTitle: "Test Owner",
+        joinedOn: "2026-08-15",
+        evidence: wp002Evidence("2026-08-15T10:00:00.000Z", "create-organization")
+      });
+      assert.equal(foundation.organization.status, "ACTIVE");
+      assert.equal(foundation.membership.status, "ACTIVE");
+      assert.equal(foundation.staff.status, "ACTIVE");
+      assert.equal(await query(environment, `SELECT count(*) FROM common.role_permissions WHERE organization_id = '${foundation.organization.id}' AND role_id = '${foundation.protectedRoles.ownerRoleId}';`), String(PROTECTED_ROLE_PERMISSION_MAPPINGS.organization_owner.length));
+      assert.equal(await query(environment, `SELECT count(*) FROM common.role_permissions WHERE organization_id = '${foundation.organization.id}' AND role_id = '${foundation.protectedRoles.administratorRoleId}';`), String(PROTECTED_ROLE_PERMISSION_MAPPINGS.organization_admin.length));
+      assert.equal(await query(environment, `SELECT count(*) FROM common.role_permissions WHERE organization_id = '${foundation.organization.id}' AND role_id = '${foundation.protectedRoles.administratorRoleId}' AND permission_key = 'common.organization.admin';`), "0");
+
+      const ownerSessionId = await insertContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: foundation.organization.id,
+        membershipId: foundation.membership.id,
+        timestamp: "2026-08-15T10:01:00.000Z",
+        fill: 0x81
+      });
+      const ownerContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: foundation.organization.id,
+        membershipId: foundation.membership.id,
+        sessionId: ownerSessionId,
+        timestamp: "2026-08-15T10:02:00.000Z",
+        suffix: "owner-context"
+      });
+      assert.equal((await rbac.evaluateAuthorization({ context: ownerContext, permissionKey: "common.organization.admin", referenceTime: ownerContext.referenceTime })).allowed, true);
+      const crossTenantContext = tenantContext({
+        userId: ownerContext.authenticatedUserId,
+        organizationId: ownerContext.activeOrganizationId,
+        membershipId: ownerContext.actingMembershipId,
+        sessionId: ownerContext.sessionId,
+        timestamp: "2026-08-15T10:02:30.000Z",
+        suffix: "cross-tenant-organization"
+      });
+      await assert.rejects(
+        rbac.getOrganization(crossTenantContext, "00000000-0000-7000-8000-0000000000a2"),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+      assert.deepEqual(
+        (await wp001Pool.query(
+          `SELECT organization_id::text AS "organizationId", target_id::text AS "targetId"
+           FROM common.audit_events
+           WHERE request_id = 'wp002-request-cross-tenant-organization'
+             AND action = 'authorization.permission.denied'`
+        )).rows,
+        [{ organizationId: foundation.organization.id, targetId: null }]
+      );
+
+      const administratorUser = await rbac.createGlobalUser({
+        identityProvider: "wp002.test",
+        identitySubject: "administrator-subject",
+        displayName: "Administrator Test User",
+        evidence: wp002Evidence("2026-08-15T10:03:00.000Z", "create-administrator")
+      });
+      const administratorMembership = await rbac.provisionActiveMembership({
+        organizationId: foundation.organization.id,
+        userId: administratorUser.id,
+        expectedOrganizationVersion: 1,
+        expectedUserVersion: administratorUser.version,
+        joinedOn: "2026-08-15",
+        administrativeReference: "ADMIN-TEST",
+        evidence: wp002Evidence("2026-08-15T10:04:00.000Z", "provision-administrator")
+      });
+      const administratorStaff = await rbac.createStaff(ownerContext, foundation.organization.id, {
+        membershipId: administratorMembership.id,
+        expectedMembershipVersion: administratorMembership.version,
+        staffCode: "ADMIN-001",
+        jobTitle: "Administrator"
+      });
+      assert.equal(administratorStaff.membershipId, administratorMembership.id);
+      const assignedAdministrator = await rbac.mutateMembershipRole(
+        ownerContext,
+        foundation.organization.id,
+        administratorMembership.id,
+        foundation.protectedRoles.administratorRoleId,
+        { expectedMembershipVersion: 1, expectedRoleVersion: 1 },
+        "ASSIGN"
+      );
+      assert.equal(assignedAdministrator.version, 2);
+      const administratorSessionId = await insertContextSession({
+        userId: administratorUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: administratorMembership.id,
+        timestamp: "2026-08-15T10:05:00.000Z",
+        fill: 0x82
+      });
+      const administratorContext = tenantContext({
+        userId: administratorUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: administratorMembership.id,
+        sessionId: administratorSessionId,
+        timestamp: "2026-08-15T10:06:00.000Z",
+        suffix: "administrator-context"
+      });
+      for (const protectedRoleId of [foundation.protectedRoles.ownerRoleId, foundation.protectedRoles.administratorRoleId]) {
+        await assert.rejects(
+          rbac.mutateMembershipRole(
+            administratorContext,
+            foundation.organization.id,
+            administratorMembership.id,
+            protectedRoleId,
+            { expectedMembershipVersion: 2, expectedRoleVersion: 1 },
+            "ASSIGN"
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+      }
+      assert.equal(await query(environment, `SELECT count(*) FROM common.audit_events WHERE organization_id = '${foundation.organization.id}' AND actor_membership_id = '${administratorMembership.id}' AND action = 'administration.mutation.denied';`), "2");
+      await assert.rejects(
+        rbac.mutateRolePermission(
+          ownerContext,
+          foundation.organization.id,
+          foundation.protectedRoles.ownerRoleId,
+          "common.organization.read",
+          { expectedVersion: 1 },
+          "REMOVE"
+        ),
+        { status: 409, code: "STATE_CONFLICT" }
+      );
+
+      const delegationTarget = await rbac.createRole(administratorContext, foundation.organization.id, {
+        roleKey: "engagement_reviewer",
+        displayName: "Engagement Reviewer"
+      });
+      await assert.rejects(
+        rbac.mutateRolePermission(
+          administratorContext,
+          foundation.organization.id,
+          delegationTarget.id,
+          "common.organization.admin",
+          { expectedVersion: delegationTarget.version },
+          "ASSIGN"
+        ),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+
+      const secondOwner = await rbac.mutateMembershipRole(
+        ownerContext,
+        foundation.organization.id,
+        administratorMembership.id,
+        foundation.protectedRoles.ownerRoleId,
+        { expectedMembershipVersion: 2, expectedRoleVersion: 1 },
+        "ASSIGN"
+      );
+      assert.equal(secondOwner.version, 3);
+      const secondOwnerSessionId = await insertContextSession({
+        userId: administratorUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: administratorMembership.id,
+        timestamp: "2026-08-15T10:07:00.000Z",
+        fill: 0x83
+      });
+      const secondOwnerContext = tenantContext({
+        userId: administratorUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: administratorMembership.id,
+        sessionId: secondOwnerSessionId,
+        timestamp: "2026-08-15T10:08:00.000Z",
+        suffix: "second-owner-context"
+      });
+      const ownerRace = await Promise.allSettled([
+        rbac.changeMembershipStatus(ownerContext, foundation.organization.id, foundation.membership.id, { expectedVersion: 1, status: "SUSPENDED" }),
+        rbac.changeMembershipStatus(secondOwnerContext, foundation.organization.id, administratorMembership.id, { expectedVersion: 3, status: "SUSPENDED" })
+      ]);
+      assert.equal(ownerRace.filter((result) => result.status === "fulfilled").length, 1, "Exactly one concurrent owner suspension must succeed.");
+      assert.equal(ownerRace.filter((result) => result.status === "rejected" && result.reason?.code === "STATE_CONFLICT").length, 1, "The competing last-owner suspension must fail closed.");
+      assert.equal(await query(environment, `
+        SELECT count(*)
+        FROM common.memberships AS membership_record
+        JOIN common.users AS user_record ON user_record.id = membership_record.user_id
+        JOIN common.staff_profiles AS staff_record
+          ON staff_record.organization_id = membership_record.organization_id
+         AND staff_record.membership_id = membership_record.id
+        JOIN common.membership_roles AS assignment_record
+          ON assignment_record.organization_id = membership_record.organization_id
+         AND assignment_record.membership_id = membership_record.id
+        WHERE membership_record.organization_id = '${foundation.organization.id}'
+          AND membership_record.status = 'ACTIVE'
+          AND user_record.status = 'ACTIVE'
+          AND staff_record.employment_status = 'ACTIVE'
+          AND assignment_record.role_id = '${foundation.protectedRoles.ownerRoleId}';
+      `), "1");
+      const activeOwnerState = (await wp001Pool.query(
+        `SELECT membership_record.id::text AS "membershipId", membership_record.user_id::text AS "userId",
+                membership_record.version, session_record.id::text AS "sessionId"
+         FROM common.memberships AS membership_record
+         JOIN common.sessions AS session_record
+           ON session_record.active_organization_id = membership_record.organization_id
+          AND session_record.active_membership_id = membership_record.id
+          AND session_record.user_id = membership_record.user_id
+          AND session_record.status = 'ACTIVE'
+         WHERE membership_record.organization_id = $1::uuid
+           AND membership_record.status = 'ACTIVE'
+           AND membership_record.id IN ($2::uuid, $3::uuid)
+         LIMIT 1`,
+        [foundation.organization.id, foundation.membership.id, administratorMembership.id]
+      )).rows[0];
+      assert.ok(activeOwnerState, "The serialized owner race did not retain an active owner session.");
+      const activeOwnerContext = tenantContext({
+        userId: activeOwnerState.userId,
+        organizationId: foundation.organization.id,
+        membershipId: activeOwnerState.membershipId,
+        sessionId: activeOwnerState.sessionId,
+        timestamp: "2026-08-15T10:09:00.000Z",
+        suffix: "race-surviving-owner"
+      });
+
+      const delegatedUser = await rbac.createGlobalUser({
+        identityProvider: "wp002.test",
+        identitySubject: "delegated-subject",
+        displayName: "Delegated Test User",
+        evidence: wp002Evidence("2026-08-15T10:10:00.000Z", "create-delegated")
+      });
+      const delegatedMembership = await rbac.provisionActiveMembership({
+        organizationId: foundation.organization.id,
+        userId: delegatedUser.id,
+        expectedOrganizationVersion: 1,
+        expectedUserVersion: 1,
+        joinedOn: "2026-08-15",
+        evidence: wp002Evidence("2026-08-15T10:11:00.000Z", "provision-delegated")
+      });
+      await rbac.createStaff(activeOwnerContext, foundation.organization.id, {
+        membershipId: delegatedMembership.id,
+        expectedMembershipVersion: 1,
+        staffCode: "DELEGATED-001"
+      });
+      let delegatorRole = await rbac.createRole(activeOwnerContext, foundation.organization.id, {
+        roleKey: "accounting_poster",
+        displayName: "Accounting Poster"
+      });
+      delegatorRole = await rbac.mutateRolePermission(activeOwnerContext, foundation.organization.id, delegatorRole.id, "common.staff.read", { expectedVersion: delegatorRole.version }, "ASSIGN");
+      delegatorRole = await rbac.mutateRolePermission(activeOwnerContext, foundation.organization.id, delegatorRole.id, "common.permission.assign", { expectedVersion: delegatorRole.version }, "ASSIGN");
+      delegatorRole = await rbac.mutateRolePermission(activeOwnerContext, foundation.organization.id, delegatorRole.id, "common.role.admin", { expectedVersion: delegatorRole.version }, "ASSIGN");
+      const delegatedAfterAssignment = await rbac.mutateMembershipRole(activeOwnerContext, foundation.organization.id, delegatedMembership.id, delegatorRole.id, { expectedMembershipVersion: 1, expectedRoleVersion: delegatorRole.version }, "ASSIGN");
+      const delegatedSessionId = await insertContextSession({
+        userId: delegatedUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: delegatedMembership.id,
+        timestamp: "2026-08-15T10:12:00.000Z",
+        fill: 0x84
+      });
+      const delegatedContext = tenantContext({
+        userId: delegatedUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: delegatedMembership.id,
+        sessionId: delegatedSessionId,
+        timestamp: "2026-08-15T10:13:00.000Z",
+        suffix: "delegated-context"
+      });
+      assert.equal((await rbac.evaluateAuthorization({ context: delegatedContext, permissionKey: "common.staff.read", referenceTime: delegatedContext.referenceTime })).allowed, true);
+      await assert.rejects(
+        rbac.evaluateAuthorization({
+          context: delegatedContext,
+          permissionKey: "common.staff.read",
+          referenceTime: delegatedContext.referenceTime,
+          scope: { kind: "CLIENT", clientOrganizationId: "00000000-0000-7000-8000-0000000000a2" }
+        }),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+      const blankRole = await rbac.createRole(activeOwnerContext, foundation.organization.id, {
+        roleKey: "delegation_target",
+        displayName: "Delegation Target"
+      });
+      const delegationRace = await Promise.allSettled([
+        rbac.mutateRolePermission(activeOwnerContext, foundation.organization.id, delegatorRole.id, "common.staff.read", { expectedVersion: delegatorRole.version }, "REMOVE"),
+        rbac.mutateRolePermission(delegatedContext, foundation.organization.id, blankRole.id, "common.staff.read", { expectedVersion: blankRole.version }, "ASSIGN")
+      ]);
+      assert.equal(delegationRace[0].status, "fulfilled", "The authority-removal transaction must complete.");
+      assert.equal(["fulfilled", "rejected"].includes(delegationRace[1].status), true);
+      if (delegationRace[1].status === "rejected") assert.equal(delegationRace[1].reason.code, "RESOURCE_NOT_FOUND");
+      await assert.rejects(
+        rbac.evaluateAuthorization({ context: delegatedContext, permissionKey: "common.staff.read", referenceTime: new Date("2026-08-15T10:14:00.000Z") }),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE id = '${delegatedSessionId}';`), "REVOKED");
+      assert.equal(delegatedAfterAssignment.version, 2);
+
+      const delegatedAuthoritySessionId = await insertContextSession({
+        userId: delegatedUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: delegatedMembership.id,
+        timestamp: "2026-08-15T10:14:30.000Z",
+        fill: 0x88
+      });
+      const delegatedAuthorityContext = tenantContext({
+        userId: delegatedUser.id,
+        organizationId: foundation.organization.id,
+        membershipId: delegatedMembership.id,
+        sessionId: delegatedAuthoritySessionId,
+        timestamp: "2026-08-15T10:15:00.000Z",
+        suffix: "delegated-role-reactivation"
+      });
+      let elevatedDormantRole = await rbac.createRole(activeOwnerContext, foundation.organization.id, {
+        roleKey: "authority_ceiling_probe",
+        displayName: "Authority Ceiling Probe"
+      });
+      elevatedDormantRole = await rbac.mutateRolePermission(activeOwnerContext, foundation.organization.id, elevatedDormantRole.id, "common.organization.admin", { expectedVersion: elevatedDormantRole.version }, "ASSIGN");
+      elevatedDormantRole = await rbac.changeRoleStatus(activeOwnerContext, foundation.organization.id, elevatedDormantRole.id, { expectedVersion: elevatedDormantRole.version, status: "INACTIVE" });
+      await assert.rejects(
+        rbac.changeRoleStatus(delegatedAuthorityContext, foundation.organization.id, elevatedDormantRole.id, { expectedVersion: elevatedDormantRole.version, status: "ACTIVE" }),
+        { status: 404, code: "RESOURCE_NOT_FOUND" }
+      );
+
+      await assert.rejects(
+        rbac.changeGlobalUserStatus({
+          userId: activeOwnerState.userId,
+          expectedVersion: 1,
+          status: "DISABLED",
+          evidence: wp002Evidence("2026-08-15T10:15:00.000Z", "disable-last-owner")
+        }),
+        { status: 409, code: "STATE_CONFLICT" }
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.audit_events
+          WHERE action = 'organization.owner.protection_denied'
+            AND organization_id = '${foundation.organization.id}'
+            AND target_type = 'user'
+            AND target_id = '${activeOwnerState.userId}';
+        `),
+        "1"
+      );
+
+      const lifecycleUser = await rbac.createGlobalUser({
+        identityProvider: "wp002.test",
+        identitySubject: "lifecycle-subject",
+        displayName: "Lifecycle Test User",
+        evidence: wp002Evidence("2026-08-15T10:16:00.000Z", "create-lifecycle-user")
+      });
+      const lifecycleCredential = await rbac.establishCredential({
+        userId: lifecycleUser.id,
+        expectedUserVersion: lifecycleUser.version,
+        loginIdentifier: "lifecycle.user@example.test",
+        password: "WP-002 lifecycle credential phrase",
+        blocklist: { isBlocked: async () => false },
+        evidence: wp002Evidence("2026-08-15T10:17:00.000Z", "establish-lifecycle-credential")
+      });
+      assert.equal(lifecycleCredential.version, 1);
+      const lifecycleSessionId = randomUUID();
+      await wp001Pool.query(
+        `INSERT INTO common.sessions (
+           id, user_id, token_digest, status, authenticated_at, issued_at, last_seen_at,
+           idle_expires_at, absolute_expires_at
+         ) VALUES (
+           $1::uuid, $2::uuid, $3::bytea, 'ACTIVE',
+           '2026-08-15T10:18:00.000Z'::timestamptz,
+           '2026-08-15T10:18:00.000Z'::timestamptz,
+           '2026-08-15T10:18:00.000Z'::timestamptz,
+           '2026-08-15T10:48:00.000Z'::timestamptz,
+           '2026-08-15T18:18:00.000Z'::timestamptz
+         )`,
+        [lifecycleSessionId, lifecycleUser.id, Buffer.alloc(32, 0x87)]
+      );
+      const disabledLifecycleUser = await rbac.changeGlobalUserStatus({
+        userId: lifecycleUser.id,
+        expectedVersion: 1,
+        status: "DISABLED",
+        evidence: wp002Evidence("2026-08-15T10:19:00.000Z", "disable-lifecycle-user")
+      });
+      assert.equal(disabledLifecycleUser.version, 2);
+      assert.deepEqual(
+        (await wp001Pool.query(
+          `SELECT status, revocation_reason AS "revocationReason"
+           FROM common.sessions
+           WHERE id = $1::uuid`,
+          [lifecycleSessionId]
+        )).rows,
+        [{ status: "REVOKED", revocationReason: "USER_DISABLED" }]
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.audit_events
+          WHERE action = 'auth.session.revoked'
+            AND target_id = '${lifecycleSessionId}'
+            AND reason_code = 'SESSION_REVOKED';
+        `),
+        "1"
+      );
+      const reactivatedLifecycleUser = await rbac.changeGlobalUserStatus({
+        userId: lifecycleUser.id,
+        expectedVersion: 2,
+        status: "ACTIVE",
+        evidence: wp002Evidence("2026-08-15T10:20:00.000Z", "reactivate-lifecycle-user")
+      });
+      assert.equal(reactivatedLifecycleUser.version, 3);
+      const archivedLifecycleUser = await rbac.changeGlobalUserStatus({
+        userId: lifecycleUser.id,
+        expectedVersion: 3,
+        status: "ARCHIVED",
+        evidence: wp002Evidence("2026-08-15T10:21:00.000Z", "archive-lifecycle-user")
+      });
+      assert.equal(archivedLifecycleUser.version, 4);
+      await assert.rejects(
+        rbac.changeGlobalUserStatus({
+          userId: lifecycleUser.id,
+          expectedVersion: 4,
+          status: "ACTIVE",
+          evidence: wp002Evidence("2026-08-15T10:22:00.000Z", "reactivate-archived-user")
+        }),
+        { status: 409, code: "STATE_CONFLICT" }
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.audit_events
+          WHERE organization_id IS NULL
+            AND action = 'administration.mutation.denied'
+            AND target_type = 'user'
+            AND target_id = '${lifecycleUser.id}';
+        `),
+        "1"
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.audit_events
+          WHERE target_id = '${lifecycleUser.id}'
+            AND (change_summary::text || source_metadata::text) ~* 'lifecycle\\.user|credential|password|token|cookie|secret';
+        `),
+        "0"
+      );
+
+      const transferActorContext = tenantContext({
+        userId: activeOwnerState.userId,
+        organizationId: foundation.organization.id,
+        membershipId: activeOwnerState.membershipId,
+        sessionId: activeOwnerState.sessionId,
+        timestamp: "2026-08-15T10:23:00.000Z",
+        suffix: "ownership-transfer-actor"
+      });
+      const transferReplacement = (await wp001Pool.query(
+        `SELECT membership_record.id::text AS "membershipId",
+                membership_record.user_id::text AS "userId",
+                membership_record.version,
+                staff_record.id::text AS "staffId",
+                staff_record.version AS "staffVersion"
+         FROM common.memberships AS membership_record
+         JOIN common.staff_profiles AS staff_record
+           ON staff_record.organization_id = membership_record.organization_id
+          AND staff_record.membership_id = membership_record.id
+         WHERE membership_record.organization_id = $1::uuid
+           AND membership_record.id <> $2::uuid
+           AND membership_record.status = 'SUSPENDED'
+           AND EXISTS (
+             SELECT 1
+             FROM common.membership_roles AS assignment_record
+             WHERE assignment_record.organization_id = membership_record.organization_id
+               AND assignment_record.membership_id = membership_record.id
+               AND assignment_record.role_id = $3::uuid
+           )
+         LIMIT 1`,
+        [foundation.organization.id, activeOwnerState.membershipId, foundation.protectedRoles.ownerRoleId]
+      )).rows[0];
+      assert.ok(transferReplacement, "The owner-protection race did not leave a suspended replacement owner.");
+      const inactiveReplacementStaff = await rbac.changeStaffStatus(
+        transferActorContext,
+        foundation.organization.id,
+        transferReplacement.staffId,
+        { expectedVersion: Number(transferReplacement.staffVersion), status: "INACTIVE" }
+      );
+      const staleStaffSessionId = await insertContextSession({
+        userId: transferReplacement.userId,
+        organizationId: foundation.organization.id,
+        membershipId: transferReplacement.membershipId,
+        timestamp: "2026-08-15T10:24:00.000Z",
+        fill: 0x89
+      });
+      await rbac.changeStaffStatus(
+        transferActorContext,
+        foundation.organization.id,
+        transferReplacement.staffId,
+        { expectedVersion: inactiveReplacementStaff.version, status: "ACTIVE" }
+      );
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE id = '${staleStaffSessionId}';`), "REVOKED");
+      const staleMembershipSessionId = await insertContextSession({
+        userId: transferReplacement.userId,
+        organizationId: foundation.organization.id,
+        membershipId: transferReplacement.membershipId,
+        timestamp: "2026-08-15T10:25:00.000Z",
+        fill: 0x8a
+      });
+      const activeReplacementMembership = await rbac.changeMembershipStatus(
+        transferActorContext,
+        foundation.organization.id,
+        transferReplacement.membershipId,
+        { expectedVersion: Number(transferReplacement.version), status: "ACTIVE" }
+      );
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE id = '${staleMembershipSessionId}';`), "REVOKED");
+      const replacementTransferSessionId = await insertContextSession({
+        userId: transferReplacement.userId,
+        organizationId: foundation.organization.id,
+        membershipId: transferReplacement.membershipId,
+        timestamp: "2026-08-15T10:26:00.000Z",
+        fill: 0x8b
+      });
+      const transferredOwner = await rbac.transferOwnership(
+        { ...transferActorContext, referenceTime: new Date("2026-08-15T10:27:00.000Z") },
+        foundation.organization.id,
+        {
+          replacementMembershipId: transferReplacement.membershipId,
+          expectedOwnerMembershipVersion: Number(activeOwnerState.version),
+          expectedReplacementMembershipVersion: activeReplacementMembership.version,
+          expectedOwnerRoleVersion: 1
+        }
+      );
+      assert.equal(transferredOwner.id, transferReplacement.membershipId);
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.membership_roles
+          WHERE organization_id = '${foundation.organization.id}'
+            AND role_id = '${foundation.protectedRoles.ownerRoleId}'
+            AND membership_id = '${transferReplacement.membershipId}';
+        `),
+        "1"
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.membership_roles
+          WHERE organization_id = '${foundation.organization.id}'
+            AND role_id = '${foundation.protectedRoles.ownerRoleId}'
+            AND membership_id = '${activeOwnerState.membershipId}';
+        `),
+        "0"
+      );
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE id = '${activeOwnerState.sessionId}';`), "REVOKED");
+      assert.equal(await query(environment, `SELECT status FROM common.sessions WHERE id = '${replacementTransferSessionId}';`), "REVOKED");
+
+      const reactivationFoundation = await rbac.createOrganization({
+        code: "wp002-reactivate",
+        legalName: "WP-002 Reactivation Organization",
+        displayName: "WP-002 Reactivation",
+        timezone: "Asia/Kathmandu",
+        defaultCurrency: "NPR",
+        firstOwnerUserId: "00000000-0000-7000-8000-0000000000c1",
+        expectedFirstOwnerUserVersion: 1,
+        staffCode: "REACTIVATE-OWNER",
+        joinedOn: "2026-08-15",
+        evidence: wp002Evidence("2026-08-15T11:00:00.000Z", "create-reactivation")
+      });
+      const reactivationSessionId = await insertContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: reactivationFoundation.organization.id,
+        membershipId: reactivationFoundation.membership.id,
+        timestamp: "2026-08-15T11:01:00.000Z",
+        fill: 0x85
+      });
+      const reactivationContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: reactivationFoundation.organization.id,
+        membershipId: reactivationFoundation.membership.id,
+        sessionId: reactivationSessionId,
+        timestamp: "2026-08-15T11:02:00.000Z",
+        suffix: "reactivation-context"
+      });
+      const inactiveOrganization = await rbac.changeOrganizationStatus(reactivationContext, reactivationFoundation.organization.id, { expectedVersion: 1, status: "INACTIVE" });
+      assert.equal(inactiveOrganization.status, "INACTIVE");
+      const reactivatedOrganization = await rbac.reactivateOrganization({
+        organizationId: reactivationFoundation.organization.id,
+        expectedOrganizationVersion: 2,
+        actorUserId: "00000000-0000-7000-8000-0000000000c1",
+        evidence: wp002Evidence("2026-08-15T11:03:00.000Z", "reactivate-complete-owner")
+      });
+      assert.equal(reactivatedOrganization.status, "ACTIVE");
+      const archiveSessionId = await insertContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: reactivationFoundation.organization.id,
+        membershipId: reactivationFoundation.membership.id,
+        timestamp: "2026-08-15T11:04:00.000Z",
+        fill: 0x86
+      });
+      const archiveContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: reactivationFoundation.organization.id,
+        membershipId: reactivationFoundation.membership.id,
+        sessionId: archiveSessionId,
+        timestamp: "2026-08-15T11:05:00.000Z",
+        suffix: "archive-context"
+      });
+      await rbac.changeOrganizationStatus(archiveContext, reactivationFoundation.organization.id, { expectedVersion: 3, status: "ARCHIVED" });
+      await assert.rejects(
+        rbac.reactivateOrganization({ organizationId: reactivationFoundation.organization.id, expectedOrganizationVersion: 4, actorUserId: "00000000-0000-7000-8000-0000000000c1", evidence: wp002Evidence("2026-08-15T11:06:00.000Z", "reactivate-archived") }),
+        { status: 409, code: "STATE_CONFLICT" }
+      );
+
+      const incompleteFoundation = await rbac.createOrganization({
+        code: "wp002-incomplete",
+        legalName: "WP-002 Incomplete Owner Organization",
+        displayName: "WP-002 Incomplete",
+        timezone: "Asia/Kathmandu",
+        defaultCurrency: "NPR",
+        firstOwnerUserId: "00000000-0000-7000-8000-0000000000c1",
+        expectedFirstOwnerUserVersion: 1,
+        staffCode: "INCOMPLETE-OWNER",
+        joinedOn: "2026-08-15",
+        evidence: wp002Evidence("2026-08-15T11:10:00.000Z", "create-incomplete")
+      });
+      await wp001Pool.query("UPDATE common.organizations SET status = 'INACTIVE', version = 2 WHERE id = $1::uuid", [incompleteFoundation.organization.id]);
+      await wp001Pool.query("UPDATE common.staff_profiles SET employment_status = 'INACTIVE' WHERE id = $1::uuid", [incompleteFoundation.staff.id]);
+      await assert.rejects(
+        rbac.reactivateOrganization({ organizationId: incompleteFoundation.organization.id, expectedOrganizationVersion: 2, actorUserId: "00000000-0000-7000-8000-0000000000c1", evidence: wp002Evidence("2026-08-15T11:11:00.000Z", "reactivate-incomplete") }),
+        { status: 409, code: "STATE_CONFLICT" }
+      );
+
+      const correctionFoundation = await rbac.createOrganization({
+        code: "wp002-correction",
+        legalName: "WP-002 Correction Organization",
+        displayName: "WP-002 Correction",
+        timezone: "Asia/Kathmandu",
+        defaultCurrency: "NPR",
+        firstOwnerUserId: "00000000-0000-7000-8000-0000000000c1",
+        expectedFirstOwnerUserVersion: 1,
+        staffCode: "CORRECTION-OWNER",
+        joinedOn: "2026-08-15",
+        evidence: wp002Evidence("2026-08-15T12:00:00.000Z", "create-correction-foundation")
+      });
+      const correctionOwnerSession = await insertAuthenticatedContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: correctionFoundation.organization.id,
+        membershipId: correctionFoundation.membership.id,
+        timestamp: "2026-08-15T12:01:00.000Z",
+        fill: 0x91
+      });
+      const correctionOwnerContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: correctionFoundation.organization.id,
+        membershipId: correctionFoundation.membership.id,
+        sessionId: correctionOwnerSession.sessionId,
+        timestamp: "2026-08-15T12:02:00.000Z",
+        suffix: "correction-owner"
+      });
+      const correctionConnectionString = migrationEnvironment(environment, port).DATABASE_URL;
+      const activationMutationPool = new Pool({
+        connectionString: correctionConnectionString,
+        application_name: "wp002-activation-mutation",
+        max: 2
+      });
+      const activationObservationPool = new Pool({
+        connectionString: correctionConnectionString,
+        application_name: "wp002-activation-observation",
+        max: 2
+      });
+      try {
+        const activationMutationDatabase = createPostgresCommonDatabase(activationMutationPool);
+        const activationMutationService = new CommonOrganizationRbacService({ database: activationMutationDatabase });
+        const activationObservationService = new CommonOrganizationRbacService({
+          database: createPostgresCommonDatabase(activationObservationPool)
+        });
+        const unpaddedReference = await activationMutationService.patchMembership(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          correctionFoundation.membership.id,
+          { expectedVersion: correctionFoundation.membership.version, administrativeReference: "ADMIN-TEST" }
+        );
+        assert.equal(unpaddedReference.administrativeReference, "ADMIN-TEST");
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT administrative_reference AS reference FROM common.memberships WHERE organization_id = $1::uuid AND id = $2::uuid",
+            [correctionFoundation.organization.id, correctionFoundation.membership.id]
+          )).rows[0]?.reference,
+          "ADMIN-TEST"
+        );
+        const maximumAdministrativeReference = "R".repeat(128);
+        const maximumReference = await activationMutationService.patchMembership(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          correctionFoundation.membership.id,
+          { expectedVersion: unpaddedReference.version, administrativeReference: maximumAdministrativeReference }
+        );
+        assert.equal(maximumReference.administrativeReference, maximumAdministrativeReference);
+        const clearedReference = await activationMutationService.patchMembership(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          correctionFoundation.membership.id,
+          { expectedVersion: maximumReference.version, administrativeReference: null }
+        );
+        assert.equal(clearedReference.administrativeReference, null);
+        for (const invalidReference of [" ADMIN-TEST", "ADMIN-TEST ", "   "]) {
+          await assert.rejects(
+            activationMutationService.patchMembership(
+              correctionOwnerContext,
+              correctionFoundation.organization.id,
+              correctionFoundation.membership.id,
+              { expectedVersion: clearedReference.version, administrativeReference: invalidReference }
+            ),
+            { status: 422, code: "VALIDATION_FAILED" }
+          );
+        }
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT administrative_reference AS reference, version::text FROM common.memberships WHERE organization_id = $1::uuid AND id = $2::uuid",
+            [correctionFoundation.organization.id, correctionFoundation.membership.id]
+          )).rows[0]?.reference,
+          null
+        );
+        const invalidReferenceUser = await rbac.createGlobalUser({
+          identityProvider: "wp002.correction",
+          identitySubject: "invalid-administrative-reference-subject",
+          displayName: "Invalid Administrative Reference",
+          evidence: wp002Evidence("2026-08-15T12:02:10.000Z", "create-invalid-administrative-reference-user")
+        });
+        await assert.rejects(
+          activationMutationService.provisionActiveMembership({
+            organizationId: correctionFoundation.organization.id,
+            userId: invalidReferenceUser.id,
+            expectedOrganizationVersion: 1,
+            expectedUserVersion: invalidReferenceUser.version,
+            joinedOn: "2026-08-15",
+            administrativeReference: " PADDED-INTERNAL",
+            evidence: wp002Evidence("2026-08-15T12:02:11.000Z", "provision-invalid-administrative-reference")
+          }),
+          { status: 422, code: "VALIDATION_FAILED" }
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.memberships WHERE organization_id = $1::uuid AND user_id = $2::uuid",
+            [correctionFoundation.organization.id, invalidReferenceUser.id]
+          )).rows[0]?.count,
+          "0"
+        );
+        const omittedReferenceUser = await rbac.createGlobalUser({
+          identityProvider: "wp002.correction",
+          identitySubject: "omitted-administrative-reference-subject",
+          displayName: "Omitted Administrative Reference",
+          evidence: wp002Evidence("2026-08-15T12:02:12.000Z", "create-omitted-administrative-reference-user")
+        });
+        const omittedReferenceMembership = await activationMutationService.provisionActiveMembership({
+          organizationId: correctionFoundation.organization.id,
+          userId: omittedReferenceUser.id,
+          expectedOrganizationVersion: 1,
+          expectedUserVersion: omittedReferenceUser.version,
+          joinedOn: "2026-08-15",
+          evidence: wp002Evidence("2026-08-15T12:02:13.000Z", "provision-omitted-administrative-reference")
+        });
+        assert.equal(omittedReferenceMembership.administrativeReference, null);
+        let activationRole = await activationMutationService.createRole(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          { roleKey: "staff_reader_activation", displayName: "Staff Reader Activation" }
+        );
+        activationRole = await activationMutationService.mutateRolePermission(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          activationRole.id,
+          "common.staff.read",
+          { expectedVersion: activationRole.version },
+          "ASSIGN"
+        );
+
+        const createUnstaffedAuthorityTarget = async ({ suffix, fill, timestamp }) => {
+          const targetUser = await rbac.createGlobalUser({
+            identityProvider: "wp002.correction",
+            identitySubject: `${suffix}-subject`,
+            displayName: `${suffix} user`,
+            evidence: wp002Evidence(timestamp, `create-${suffix}`)
+          });
+          const targetMembership = await rbac.provisionActiveMembership({
+            organizationId: correctionFoundation.organization.id,
+            userId: targetUser.id,
+            expectedOrganizationVersion: 1,
+            expectedUserVersion: targetUser.version,
+            joinedOn: "2026-08-15",
+            evidence: wp002Evidence(timestamp, `provision-${suffix}`)
+          });
+          const assignedMembership = await activationMutationService.mutateMembershipRole(
+            correctionOwnerContext,
+            correctionFoundation.organization.id,
+            targetMembership.id,
+            activationRole.id,
+            { expectedMembershipVersion: targetMembership.version, expectedRoleVersion: activationRole.version },
+            "ASSIGN"
+          );
+          const contextualSession = await insertAuthenticatedContextSession({
+            userId: targetUser.id,
+            organizationId: correctionFoundation.organization.id,
+            membershipId: targetMembership.id,
+            timestamp,
+            fill
+          });
+          return { targetUser, targetMembership: assignedMembership, contextualSession };
+        };
+
+        const activationTarget = await createUnstaffedAuthorityTarget({
+          suffix: "activation-target",
+          fill: 0x92,
+          timestamp: "2026-08-15T12:03:00.000Z"
+        });
+        const preActivationContext = tenantContext({
+          userId: activationTarget.targetUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: activationTarget.targetMembership.id,
+          sessionId: activationTarget.contextualSession.sessionId,
+          timestamp: "2026-08-15T12:04:00.000Z",
+          suffix: "pre-staff-activation"
+        });
+        await assert.rejects(
+          activationObservationService.evaluateAuthorization({
+            context: preActivationContext,
+            permissionKey: "common.staff.read",
+            referenceTime: preActivationContext.referenceTime
+          }),
+          { status: 404, code: "RESOURCE_NOT_FOUND" },
+          "A contextual session used assigned authority before the active staff chain existed."
+        );
+        const staffActivationActor = {
+          ...correctionOwnerContext,
+          requestId: "wp002-request-create-staff-activation",
+          correlationId: "wp002-correlation-create-staff-activation",
+          referenceTime: new Date("2026-08-15T12:05:00.000Z")
+        };
+        const activatedStaff = await activationMutationService.createStaff(
+          staffActivationActor,
+          correctionFoundation.organization.id,
+          {
+            membershipId: activationTarget.targetMembership.id,
+            expectedMembershipVersion: activationTarget.targetMembership.version,
+            staffCode: "ACTIVATION-STAFF"
+          }
+        );
+        assert.equal(activatedStaff.status, "ACTIVE");
+        assert.deepEqual(
+          (await activationObservationPool.query(
+            `SELECT status, revocation_reason AS "revocationReason"
+             FROM common.sessions
+             WHERE id = $1::uuid`,
+            [activationTarget.contextualSession.sessionId]
+          )).rows,
+          [{ status: "REVOKED", revocationReason: "SESSION_REVOKED" }]
+        );
+        await assert.rejects(
+          service.currentPrincipal(
+            activationTarget.contextualSession.sessionToken,
+            evidenceAt("2026-08-15T12:06:00.000Z", "staff-activation-session-revoked")
+          ),
+          { status: 401, code: "SESSION_REVOKED" }
+        );
+        await assert.rejects(
+          activationObservationService.evaluateAuthorization({
+            context: { ...preActivationContext, referenceTime: new Date("2026-08-15T12:06:30.000Z") },
+            permissionKey: "common.staff.read",
+            referenceTime: new Date("2026-08-15T12:06:30.000Z")
+          }),
+          { status: 404, code: "RESOURCE_NOT_FOUND" },
+          "The replaced contextual session used authority activated by staff creation."
+        );
+        assert.deepEqual(
+          (await activationObservationPool.query(
+            `SELECT action, outcome, reason_code AS "reasonCode", request_id AS "requestId",
+                    correlation_id AS "correlationId"
+             FROM common.audit_events
+             WHERE request_id = $1
+               AND action IN ('auth.session.revoked', 'staff.created')
+             ORDER BY action`,
+            [staffActivationActor.requestId]
+          )).rows,
+          [
+            {
+              action: "auth.session.revoked",
+              outcome: "FAILURE",
+              reasonCode: "SESSION_REVOKED",
+              requestId: staffActivationActor.requestId,
+              correlationId: staffActivationActor.correlationId
+            },
+            {
+              action: "staff.created",
+              outcome: "SUCCESS",
+              reasonCode: "STAFF_CREATED",
+              requestId: staffActivationActor.requestId,
+              correlationId: staffActivationActor.correlationId
+            }
+          ]
+        );
+        const freshActivationSession = await insertAuthenticatedContextSession({
+          userId: activationTarget.targetUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: activationTarget.targetMembership.id,
+          timestamp: "2026-08-15T12:07:00.000Z",
+          fill: 0x93
+        });
+        const freshActivationContext = tenantContext({
+          userId: activationTarget.targetUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: activationTarget.targetMembership.id,
+          sessionId: freshActivationSession.sessionId,
+          timestamp: "2026-08-15T12:08:00.000Z",
+          suffix: "fresh-staff-activation"
+        });
+        assert.equal((await activationObservationService.evaluateAuthorization({
+          context: freshActivationContext,
+          permissionKey: "common.staff.read",
+          referenceTime: freshActivationContext.referenceTime
+        })).allowed, true);
+        await assert.rejects(
+          activationObservationService.evaluateAuthorization({
+            context: freshActivationContext,
+            permissionKey: "common.organization.admin",
+            referenceTime: freshActivationContext.referenceTime
+          }),
+          { status: 404, code: "RESOURCE_NOT_FOUND" },
+          "A fresh context acquired authority that was not assigned to its role."
+        );
+
+        const databaseFailingWhen = (predicate, message) => ({
+          query: activationMutationDatabase.query,
+          transaction: (operation) => activationMutationDatabase.transaction((transaction) => operation({
+            query(statement, parameters) {
+              if (predicate(statement, parameters)) throw new Error(message);
+              return transaction.query(statement, parameters);
+            }
+          }))
+        });
+        const assertStaffActivationRolledBack = async ({ target, actor, expectedMessage }) => {
+          await assert.rejects(
+            actor.operation(),
+            new RegExp(expectedMessage)
+          );
+          assert.equal(
+            (await activationObservationPool.query(
+              "SELECT count(*)::text AS count FROM common.staff_profiles WHERE organization_id = $1::uuid AND membership_id = $2::uuid",
+              [correctionFoundation.organization.id, target.targetMembership.id]
+            )).rows[0]?.count,
+            "0"
+          );
+          assert.equal(
+            (await activationObservationPool.query(
+              "SELECT status FROM common.sessions WHERE id = $1::uuid",
+              [target.contextualSession.sessionId]
+            )).rows[0]?.status,
+            "ACTIVE"
+          );
+          assert.equal(
+            (await activationObservationPool.query(
+              "SELECT count(*)::text AS count FROM common.audit_events WHERE request_id = $1",
+              [actor.context.requestId]
+            )).rows[0]?.count,
+            "0"
+          );
+        };
+
+        const auditFailureTarget = await createUnstaffedAuthorityTarget({
+          suffix: "audit-failure-target",
+          fill: 0x94,
+          timestamp: "2026-08-15T12:09:00.000Z"
+        });
+        const auditFailureContext = {
+          ...correctionOwnerContext,
+          requestId: "wp002-request-staff-audit-failure",
+          correlationId: "wp002-correlation-staff-audit-failure",
+          referenceTime: new Date("2026-08-15T12:10:00.000Z")
+        };
+        const auditFailureService = new CommonOrganizationRbacService({
+          database: databaseFailingWhen(
+            (_statement, parameters) => parameters?.[5] === "staff.created",
+            "controlled staff administration audit failure"
+          )
+        });
+        await assertStaffActivationRolledBack({
+          target: auditFailureTarget,
+          actor: {
+            context: auditFailureContext,
+            operation: () => auditFailureService.createStaff(
+              auditFailureContext,
+              correctionFoundation.organization.id,
+              {
+                membershipId: auditFailureTarget.targetMembership.id,
+                expectedMembershipVersion: auditFailureTarget.targetMembership.version,
+                staffCode: "AUDIT-FAIL-STAFF"
+              }
+            )
+          },
+          expectedMessage: "controlled staff administration audit failure"
+        });
+
+        const revocationFailureTarget = await createUnstaffedAuthorityTarget({
+          suffix: "revocation-failure-target",
+          fill: 0x95,
+          timestamp: "2026-08-15T12:11:00.000Z"
+        });
+        const revocationFailureContext = {
+          ...correctionOwnerContext,
+          requestId: "wp002-request-staff-revocation-failure",
+          correlationId: "wp002-correlation-staff-revocation-failure",
+          referenceTime: new Date("2026-08-15T12:12:00.000Z")
+        };
+        const revocationFailureService = new CommonOrganizationRbacService({
+          database: databaseFailingWhen(
+            (statement) => statement.includes("UPDATE common.sessions AS session_record"),
+            "controlled staff session revocation failure"
+          )
+        });
+        await assertStaffActivationRolledBack({
+          target: revocationFailureTarget,
+          actor: {
+            context: revocationFailureContext,
+            operation: () => revocationFailureService.createStaff(
+              revocationFailureContext,
+              correctionFoundation.organization.id,
+              {
+                membershipId: revocationFailureTarget.targetMembership.id,
+                expectedMembershipVersion: revocationFailureTarget.targetMembership.version,
+                staffCode: "REVOCATION-FAIL-STAFF"
+              }
+            )
+          },
+          expectedMessage: "controlled staff session revocation failure"
+        });
+
+        const mutationFailureTarget = await createUnstaffedAuthorityTarget({
+          suffix: "mutation-failure-target",
+          fill: 0x96,
+          timestamp: "2026-08-15T12:13:00.000Z"
+        });
+        const mutationFailureContext = {
+          ...correctionOwnerContext,
+          requestId: "wp002-request-staff-mutation-failure",
+          correlationId: "wp002-correlation-staff-mutation-failure",
+          referenceTime: new Date("2026-08-15T12:14:00.000Z")
+        };
+        await assert.rejects(
+          activationMutationService.createStaff(
+            mutationFailureContext,
+            correctionFoundation.organization.id,
+            {
+              membershipId: mutationFailureTarget.targetMembership.id,
+              expectedMembershipVersion: mutationFailureTarget.targetMembership.version,
+              staffCode: activatedStaff.staffCode
+            }
+          ),
+          { status: 409, code: "STATE_CONFLICT" }
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.staff_profiles WHERE organization_id = $1::uuid AND membership_id = $2::uuid",
+            [correctionFoundation.organization.id, mutationFailureTarget.targetMembership.id]
+          )).rows[0]?.count,
+          "0"
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT status FROM common.sessions WHERE id = $1::uuid",
+            [mutationFailureTarget.contextualSession.sessionId]
+          )).rows[0]?.status,
+          "ACTIVE"
+        );
+        const duplicateStaffAudit = (await activationObservationPool.query(
+          `SELECT action, outcome, reason_code AS "reasonCode", target_type AS "targetType",
+                  change_summary AS "changeSummary"
+           FROM common.audit_events
+           WHERE request_id = $1`,
+          [mutationFailureContext.requestId]
+        )).rows;
+        assert.deepEqual(duplicateStaffAudit, [{
+          action: "administration.mutation.denied",
+          outcome: "DENIED",
+          reasonCode: "STATE_CONFLICT",
+          targetType: "staff",
+          changeSummary: { expectedVersion: mutationFailureTarget.targetMembership.version }
+        }]);
+        assert.doesNotMatch(
+          JSON.stringify(duplicateStaffAudit),
+          /staff_profiles_code_key|duplicate key|insert into|staffCode/i
+        );
+
+        const protectedTarget = await createUnstaffedAuthorityTarget({
+          suffix: "protected-target",
+          fill: 0x97,
+          timestamp: "2026-08-15T12:15:00.000Z"
+        });
+        for (const protectedRoleId of [
+          correctionFoundation.protectedRoles.ownerRoleId,
+          correctionFoundation.protectedRoles.administratorRoleId
+        ]) {
+          await assert.rejects(
+            activationMutationService.mutateMembershipRole(
+              correctionOwnerContext,
+              correctionFoundation.organization.id,
+              protectedTarget.targetMembership.id,
+              protectedRoleId,
+              {
+                expectedMembershipVersion: protectedTarget.targetMembership.version,
+                expectedRoleVersion: 1
+              },
+              "ASSIGN"
+            ),
+            { status: 409, code: "STATE_CONFLICT" }
+          );
+        }
+        assert.equal(
+          (await activationObservationPool.query(
+            `SELECT count(*)::text AS count
+             FROM common.membership_roles
+             WHERE organization_id = $1::uuid
+               AND membership_id = $2::uuid
+               AND role_id = ANY($3::uuid[])`,
+            [
+              correctionFoundation.organization.id,
+              protectedTarget.targetMembership.id,
+              [
+                correctionFoundation.protectedRoles.ownerRoleId,
+                correctionFoundation.protectedRoles.administratorRoleId
+              ]
+            ]
+          )).rows[0]?.count,
+          "0"
+        );
+
+        const correctionAdministrator = await rbac.createGlobalUser({
+          identityProvider: "wp002.correction",
+          identitySubject: "dormant-owner-administrator-subject",
+          displayName: "Dormant Owner Administrator",
+          evidence: wp002Evidence("2026-08-15T12:16:00.000Z", "create-dormant-owner-administrator")
+        });
+        const correctionAdministratorMembership = await rbac.provisionActiveMembership({
+          organizationId: correctionFoundation.organization.id,
+          userId: correctionAdministrator.id,
+          expectedOrganizationVersion: 1,
+          expectedUserVersion: correctionAdministrator.version,
+          joinedOn: "2026-08-15",
+          evidence: wp002Evidence("2026-08-15T12:17:00.000Z", "provision-dormant-owner-administrator")
+        });
+        await activationMutationService.createStaff(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          {
+            membershipId: correctionAdministratorMembership.id,
+            expectedMembershipVersion: correctionAdministratorMembership.version,
+            staffCode: "CORRECTION-ADMIN"
+          }
+        );
+        const assignedCorrectionAdministrator = await activationMutationService.mutateMembershipRole(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          correctionAdministratorMembership.id,
+          correctionFoundation.protectedRoles.administratorRoleId,
+          { expectedMembershipVersion: correctionAdministratorMembership.version, expectedRoleVersion: 1 },
+          "ASSIGN"
+        );
+        const correctionAdministratorSession = await insertAuthenticatedContextSession({
+          userId: correctionAdministrator.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: correctionAdministratorMembership.id,
+          timestamp: "2026-08-15T12:18:00.000Z",
+          fill: 0x98
+        });
+        const correctionAdministratorContext = tenantContext({
+          userId: correctionAdministrator.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: correctionAdministratorMembership.id,
+          sessionId: correctionAdministratorSession.sessionId,
+          timestamp: "2026-08-15T12:19:00.000Z",
+          suffix: "dormant-owner-administrator"
+        });
+        const dormantOwnerUser = await rbac.createGlobalUser({
+          identityProvider: "wp002.correction",
+          identitySubject: "dormant-owner-target-subject",
+          displayName: "Dormant Owner Target",
+          evidence: wp002Evidence("2026-08-15T12:20:00.000Z", "create-dormant-owner-target")
+        });
+        const dormantOwnerMembership = await rbac.provisionActiveMembership({
+          organizationId: correctionFoundation.organization.id,
+          userId: dormantOwnerUser.id,
+          expectedOrganizationVersion: 1,
+          expectedUserVersion: dormantOwnerUser.version,
+          joinedOn: "2026-08-15",
+          evidence: wp002Evidence("2026-08-15T12:21:00.000Z", "provision-dormant-owner-target")
+        });
+        await wp001Pool.query(
+          `INSERT INTO common.membership_roles (organization_id, membership_id, role_id, created_at)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-08-15T12:22:00.000Z'::timestamptz)`,
+          [
+            correctionFoundation.organization.id,
+            dormantOwnerMembership.id,
+            correctionFoundation.protectedRoles.ownerRoleId
+          ]
+        );
+        const dormantOwnerSession = await insertAuthenticatedContextSession({
+          userId: dormantOwnerUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: dormantOwnerMembership.id,
+          timestamp: "2026-08-15T12:22:00.000Z",
+          fill: 0x99
+        });
+        await assert.rejects(
+          activationMutationService.createStaff(
+            correctionAdministratorContext,
+            correctionFoundation.organization.id,
+            {
+              membershipId: dormantOwnerMembership.id,
+              expectedMembershipVersion: dormantOwnerMembership.version,
+              staffCode: "DORMANT-OWNER"
+            }
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.staff_profiles WHERE organization_id = $1::uuid AND membership_id = $2::uuid",
+            [correctionFoundation.organization.id, dormantOwnerMembership.id]
+          )).rows[0]?.count,
+          "0",
+          "An Administrator activated a dormant protected Owner assignment by creating staff."
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT status FROM common.sessions WHERE id = $1::uuid",
+            [dormantOwnerSession.sessionId]
+          )).rows[0]?.status,
+          "ACTIVE",
+          "A denied dormant-owner activation changed the target session."
+        );
+        assert.equal(assignedCorrectionAdministrator.version, 2);
+
+        const dormantOwnerStaff = await activationMutationService.createStaff(
+          {
+            ...correctionOwnerContext,
+            requestId: "wp002-request-owner-creates-dormant-owner-staff",
+            correlationId: "wp002-correlation-owner-creates-dormant-owner-staff",
+            referenceTime: new Date("2026-08-15T12:22:20.000Z")
+          },
+          correctionFoundation.organization.id,
+          {
+            membershipId: dormantOwnerMembership.id,
+            expectedMembershipVersion: dormantOwnerMembership.version,
+            staffCode: "DORMANT-OWNER"
+          }
+        );
+        const suspendedDormantOwnerMembership = await activationMutationService.changeMembershipStatus(
+          {
+            ...correctionOwnerContext,
+            requestId: "wp002-request-suspend-dormant-owner-membership",
+            correlationId: "wp002-correlation-suspend-dormant-owner-membership",
+            referenceTime: new Date("2026-08-15T12:22:30.000Z")
+          },
+          correctionFoundation.organization.id,
+          dormantOwnerMembership.id,
+          { expectedVersion: dormantOwnerMembership.version, status: "SUSPENDED" }
+        );
+        await assert.rejects(
+          activationMutationService.changeMembershipStatus(
+            {
+              ...correctionAdministratorContext,
+              requestId: "wp002-request-admin-reactivates-dormant-owner-membership",
+              correlationId: "wp002-correlation-admin-reactivates-dormant-owner-membership",
+              referenceTime: new Date("2026-08-15T12:22:40.000Z")
+            },
+            correctionFoundation.organization.id,
+            dormantOwnerMembership.id,
+            { expectedVersion: suspendedDormantOwnerMembership.version, status: "ACTIVE" }
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+        assert.equal(dormantOwnerStaff.version, 1);
+        const activationContext = (base, suffix, timestamp) => ({
+          ...base,
+          requestId: `wp002-request-${suffix}`,
+          correlationId: `wp002-correlation-${suffix}`,
+          referenceTime: new Date(timestamp)
+        });
+        await assert.rejects(
+          activationMutationService.changeMembershipStatus(
+            activationContext(correctionOwnerContext, "stale-owner-membership-reactivation", "2026-08-15T12:22:45.000Z"),
+            correctionFoundation.organization.id,
+            dormantOwnerMembership.id,
+            { expectedVersion: suspendedDormantOwnerMembership.version + 1, status: "ACTIVE" }
+          ),
+          { status: 409, code: "STATE_CONFLICT" }
+        );
+        const activeDormantOwnerMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "owner-reactivates-owner-membership", "2026-08-15T12:22:50.000Z"),
+          correctionFoundation.organization.id,
+          dormantOwnerMembership.id,
+          { expectedVersion: suspendedDormantOwnerMembership.version, status: "ACTIVE" }
+        );
+        assert.equal(activeDormantOwnerMembership.status, "ACTIVE");
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT status FROM common.sessions WHERE id = $1::uuid",
+            [dormantOwnerSession.sessionId]
+          )).rows[0]?.status,
+          "REVOKED"
+        );
+        const activeOwnerTargetSession = await insertAuthenticatedContextSession({
+          userId: dormantOwnerUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: dormantOwnerMembership.id,
+          timestamp: "2026-08-15T12:22:51.000Z",
+          fill: 0x9a
+        });
+        const activeOwnerTargetContext = tenantContext({
+          userId: dormantOwnerUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: dormantOwnerMembership.id,
+          sessionId: activeOwnerTargetSession.sessionId,
+          timestamp: "2026-08-15T12:22:52.000Z",
+          suffix: "fresh-owner-membership-reactivation"
+        });
+        assert.equal((await activationObservationService.evaluateAuthorization({
+          context: activeOwnerTargetContext,
+          permissionKey: "common.organization.admin",
+          referenceTime: activeOwnerTargetContext.referenceTime
+        })).allowed, true);
+        const inactiveDormantOwnerStaff = await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "inactivate-owner-staff", "2026-08-15T12:22:53.000Z"),
+          correctionFoundation.organization.id,
+          dormantOwnerStaff.id,
+          { expectedVersion: dormantOwnerStaff.version, status: "INACTIVE" }
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT status FROM common.sessions WHERE id = $1::uuid",
+            [activeOwnerTargetSession.sessionId]
+          )).rows[0]?.status,
+          "REVOKED"
+        );
+        await assert.rejects(
+          activationMutationService.changeStaffStatus(
+            activationContext(correctionAdministratorContext, "admin-reactivates-owner-staff", "2026-08-15T12:22:54.000Z"),
+            correctionFoundation.organization.id,
+            dormantOwnerStaff.id,
+            { expectedVersion: inactiveDormantOwnerStaff.version, status: "ACTIVE" }
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+        const activeDormantOwnerStaff = await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "owner-reactivates-owner-staff", "2026-08-15T12:22:55.000Z"),
+          correctionFoundation.organization.id,
+          dormantOwnerStaff.id,
+          { expectedVersion: inactiveDormantOwnerStaff.version, status: "ACTIVE" }
+        );
+        assert.equal(activeDormantOwnerStaff.status, "ACTIVE");
+        await assert.rejects(
+          activationMutationService.patchStaff(
+            activationContext(correctionOwnerContext, "duplicate-staff-code-update", "2026-08-15T12:22:55.250Z"),
+            correctionFoundation.organization.id,
+            dormantOwnerStaff.id,
+            { expectedVersion: activeDormantOwnerStaff.version, staffCode: activatedStaff.staffCode }
+          ),
+          { status: 409, code: "STATE_CONFLICT" }
+        );
+        assert.deepEqual(
+          (await activationObservationPool.query(
+            "SELECT staff_code AS \"staffCode\", version::text FROM common.staff_profiles WHERE organization_id = $1::uuid AND id = $2::uuid",
+            [correctionFoundation.organization.id, dormantOwnerStaff.id]
+          )).rows,
+          [{ staffCode: "DORMANT-OWNER", version: String(activeDormantOwnerStaff.version) }]
+        );
+        const postStaffActivationSession = await insertAuthenticatedContextSession({
+          userId: dormantOwnerUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: dormantOwnerMembership.id,
+          timestamp: "2026-08-15T12:22:55.500Z",
+          fill: 0x9d
+        });
+        const postStaffActivationContext = tenantContext({
+          userId: dormantOwnerUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: dormantOwnerMembership.id,
+          sessionId: postStaffActivationSession.sessionId,
+          timestamp: "2026-08-15T12:22:55.750Z",
+          suffix: "fresh-owner-staff-reactivation"
+        });
+        assert.equal((await activationObservationService.evaluateAuthorization({
+          context: postStaffActivationContext,
+          permissionKey: "common.organization.admin",
+          referenceTime: postStaffActivationContext.referenceTime
+        })).allowed, true);
+
+        const dormantAdministratorUser = await rbac.createGlobalUser({
+          identityProvider: "wp002.correction",
+          identitySubject: "dormant-administrator-target-subject",
+          displayName: "Dormant Administrator Target",
+          evidence: wp002Evidence("2026-08-15T12:22:56.000Z", "create-dormant-administrator-target")
+        });
+        const dormantAdministratorMembership = await rbac.provisionActiveMembership({
+          organizationId: correctionFoundation.organization.id,
+          userId: dormantAdministratorUser.id,
+          expectedOrganizationVersion: 1,
+          expectedUserVersion: dormantAdministratorUser.version,
+          joinedOn: "2026-08-15",
+          evidence: wp002Evidence("2026-08-15T12:22:57.000Z", "provision-dormant-administrator-target")
+        });
+        await activationObservationPool.query(
+          `INSERT INTO common.membership_roles (organization_id, membership_id, role_id, created_at)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-08-15T12:22:58.000Z'::timestamptz)`,
+          [
+            correctionFoundation.organization.id,
+            dormantAdministratorMembership.id,
+            correctionFoundation.protectedRoles.administratorRoleId
+          ]
+        );
+        const dormantAdministratorStaff = await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "owner-creates-dormant-administrator-staff", "2026-08-15T12:22:59.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: dormantAdministratorMembership.id,
+            expectedMembershipVersion: dormantAdministratorMembership.version,
+            staffCode: "DORMANT-ADMINISTRATOR"
+          }
+        );
+        const suspendedDormantAdministratorMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-administrator-membership", "2026-08-15T12:23:00.000Z"),
+          correctionFoundation.organization.id,
+          dormantAdministratorMembership.id,
+          { expectedVersion: dormantAdministratorMembership.version, status: "SUSPENDED" }
+        );
+        await assert.rejects(
+          activationMutationService.changeMembershipStatus(
+            activationContext(correctionAdministratorContext, "admin-reactivates-administrator-membership", "2026-08-15T12:23:01.000Z"),
+            correctionFoundation.organization.id,
+            dormantAdministratorMembership.id,
+            { expectedVersion: suspendedDormantAdministratorMembership.version, status: "ACTIVE" }
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+        await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "owner-reactivates-administrator-membership", "2026-08-15T12:23:02.000Z"),
+          correctionFoundation.organization.id,
+          dormantAdministratorMembership.id,
+          { expectedVersion: suspendedDormantAdministratorMembership.version, status: "ACTIVE" }
+        );
+        const inactiveDormantAdministratorStaff = await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "inactivate-administrator-staff", "2026-08-15T12:23:03.000Z"),
+          correctionFoundation.organization.id,
+          dormantAdministratorStaff.id,
+          { expectedVersion: dormantAdministratorStaff.version, status: "INACTIVE" }
+        );
+        await assert.rejects(
+          activationMutationService.changeStaffStatus(
+            activationContext(correctionAdministratorContext, "admin-reactivates-administrator-staff", "2026-08-15T12:23:04.000Z"),
+            correctionFoundation.organization.id,
+            dormantAdministratorStaff.id,
+            { expectedVersion: inactiveDormantAdministratorStaff.version, status: "ACTIVE" }
+          ),
+          { status: 404, code: "RESOURCE_NOT_FOUND" }
+        );
+        await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "owner-reactivates-administrator-staff", "2026-08-15T12:23:05.000Z"),
+          correctionFoundation.organization.id,
+          dormantAdministratorStaff.id,
+          { expectedVersion: inactiveDormantAdministratorStaff.version, status: "ACTIVE" }
+        );
+
+        const ordinaryReactivationTarget = await createUnstaffedAuthorityTarget({
+          suffix: "ordinary-reactivation-target",
+          fill: 0x9b,
+          timestamp: "2026-08-15T12:23:06.000Z"
+        });
+        const ordinaryReactivationStaff = await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "create-ordinary-reactivation-staff", "2026-08-15T12:23:07.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: ordinaryReactivationTarget.targetMembership.id,
+            expectedMembershipVersion: ordinaryReactivationTarget.targetMembership.version,
+            staffCode: "ORDINARY-REACTIVATION"
+          }
+        );
+        const suspendedOrdinaryMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-ordinary-membership", "2026-08-15T12:23:08.000Z"),
+          correctionFoundation.organization.id,
+          ordinaryReactivationTarget.targetMembership.id,
+          { expectedVersion: ordinaryReactivationTarget.targetMembership.version, status: "SUSPENDED" }
+        );
+        const activeOrdinaryMembership = await activationObservationService.changeMembershipStatus(
+          activationContext(correctionAdministratorContext, "admin-reactivates-ordinary-membership", "2026-08-15T12:23:09.000Z"),
+          correctionFoundation.organization.id,
+          ordinaryReactivationTarget.targetMembership.id,
+          { expectedVersion: suspendedOrdinaryMembership.version, status: "ACTIVE" }
+        );
+        assert.equal(activeOrdinaryMembership.status, "ACTIVE");
+        const inactiveOrdinaryStaff = await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "inactivate-ordinary-staff", "2026-08-15T12:23:10.000Z"),
+          correctionFoundation.organization.id,
+          ordinaryReactivationStaff.id,
+          { expectedVersion: ordinaryReactivationStaff.version, status: "INACTIVE" }
+        );
+        const activeOrdinaryStaff = await activationObservationService.changeStaffStatus(
+          activationContext(correctionAdministratorContext, "admin-reactivates-ordinary-staff", "2026-08-15T12:23:11.000Z"),
+          correctionFoundation.organization.id,
+          ordinaryReactivationStaff.id,
+          { expectedVersion: inactiveOrdinaryStaff.version, status: "ACTIVE" }
+        );
+        assert.equal(activeOrdinaryStaff.status, "ACTIVE");
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT status FROM common.sessions WHERE id = $1::uuid",
+            [ordinaryReactivationTarget.contextualSession.sessionId]
+          )).rows[0]?.status,
+          "REVOKED"
+        );
+
+        const ineligibleReactivationTarget = await createUnstaffedAuthorityTarget({
+          suffix: "ineligible-reactivation-target",
+          fill: 0x9c,
+          timestamp: "2026-08-15T12:23:12.000Z"
+        });
+        const ineligibleReactivationStaff = await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "create-ineligible-reactivation-staff", "2026-08-15T12:23:13.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: ineligibleReactivationTarget.targetMembership.id,
+            expectedMembershipVersion: ineligibleReactivationTarget.targetMembership.version,
+            staffCode: "INELIGIBLE-REACTIVATION"
+          }
+        );
+        const suspendedIneligibleMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-ineligible-membership", "2026-08-15T12:23:14.000Z"),
+          correctionFoundation.organization.id,
+          ineligibleReactivationTarget.targetMembership.id,
+          { expectedVersion: ineligibleReactivationTarget.targetMembership.version, status: "SUSPENDED" }
+        );
+        await activationMutationService.changeStaffStatus(
+          activationContext(correctionOwnerContext, "inactivate-ineligible-staff", "2026-08-15T12:23:15.000Z"),
+          correctionFoundation.organization.id,
+          ineligibleReactivationStaff.id,
+          { expectedVersion: ineligibleReactivationStaff.version, status: "INACTIVE" }
+        );
+        await assert.rejects(
+          activationMutationService.changeMembershipStatus(
+            activationContext(correctionOwnerContext, "reactivate-ineligible-membership", "2026-08-15T12:23:16.000Z"),
+            correctionFoundation.organization.id,
+            ineligibleReactivationTarget.targetMembership.id,
+            { expectedVersion: suspendedIneligibleMembership.version, status: "ACTIVE" }
+          ),
+          { status: 409, code: "STATE_CONFLICT" }
+        );
+
+        const rollbackReactivationTarget = await createUnstaffedAuthorityTarget({
+          suffix: "rollback-reactivation-target",
+          fill: 0x9e,
+          timestamp: "2026-08-15T12:23:17.000Z"
+        });
+        await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "create-rollback-reactivation-staff", "2026-08-15T12:23:18.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: rollbackReactivationTarget.targetMembership.id,
+            expectedMembershipVersion: rollbackReactivationTarget.targetMembership.version,
+            staffCode: "ROLLBACK-REACTIVATION"
+          }
+        );
+        const suspendedRollbackMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-rollback-reactivation-membership", "2026-08-15T12:23:19.000Z"),
+          correctionFoundation.organization.id,
+          rollbackReactivationTarget.targetMembership.id,
+          { expectedVersion: rollbackReactivationTarget.targetMembership.version, status: "SUSPENDED" }
+        );
+        const rollbackReactivationSessionId = await insertContextSession({
+          userId: rollbackReactivationTarget.targetUser.id,
+          organizationId: correctionFoundation.organization.id,
+          membershipId: rollbackReactivationTarget.targetMembership.id,
+          timestamp: "2026-08-15T12:23:20.000Z",
+          fill: 0x9f
+        });
+        const rollbackCases = [
+          {
+            suffix: "mutation",
+            message: "controlled membership activation mutation failure",
+            predicate: (statement) => statement.includes("UPDATE common.memberships AS membership_record")
+          },
+          {
+            suffix: "revocation",
+            message: "controlled membership activation revocation failure",
+            predicate: (statement) => statement.includes("UPDATE common.sessions AS session_record")
+          },
+          {
+            suffix: "security-audit",
+            message: "controlled membership activation security audit failure",
+            predicate: (_statement, parameters) => parameters?.[5] === "auth.session.revoked"
+          },
+          {
+            suffix: "administration-audit",
+            message: "controlled membership activation administration audit failure",
+            predicate: (_statement, parameters) => parameters?.[5] === "membership.status.changed"
+          }
+        ];
+        for (const [index, rollbackCase] of rollbackCases.entries()) {
+          const rollbackContext = activationContext(
+            correctionOwnerContext,
+            `membership-reactivation-${rollbackCase.suffix}-failure`,
+            `2026-08-15T12:23:${String(21 + index).padStart(2, "0")}.000Z`
+          );
+          const rollbackService = new CommonOrganizationRbacService({
+            database: databaseFailingWhen(rollbackCase.predicate, rollbackCase.message)
+          });
+          await assert.rejects(
+            rollbackService.changeMembershipStatus(
+              rollbackContext,
+              correctionFoundation.organization.id,
+              rollbackReactivationTarget.targetMembership.id,
+              { expectedVersion: suspendedRollbackMembership.version, status: "ACTIVE" }
+            ),
+            new RegExp(rollbackCase.message)
+          );
+          assert.deepEqual(
+            (await activationObservationPool.query(
+              "SELECT status, version::text FROM common.memberships WHERE organization_id = $1::uuid AND id = $2::uuid",
+              [correctionFoundation.organization.id, rollbackReactivationTarget.targetMembership.id]
+            )).rows,
+            [{ status: "SUSPENDED", version: String(suspendedRollbackMembership.version) }]
+          );
+          assert.equal(
+            (await activationObservationPool.query(
+              "SELECT status FROM common.sessions WHERE id = $1::uuid",
+              [rollbackReactivationSessionId]
+            )).rows[0]?.status,
+            "ACTIVE"
+          );
+          assert.equal(
+            (await activationObservationPool.query(
+              "SELECT count(*)::text AS count FROM common.audit_events WHERE request_id = $1",
+              [rollbackContext.requestId]
+            )).rows[0]?.count,
+            "0"
+          );
+        }
+
+        const assignmentRaceTarget = await createUnstaffedAuthorityTarget({
+          suffix: "post-lock-assignment-race-target",
+          fill: 0xa2,
+          timestamp: "2026-08-15T12:23:25.000Z"
+        });
+        await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "create-assignment-race-staff", "2026-08-15T12:23:26.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: assignmentRaceTarget.targetMembership.id,
+            expectedMembershipVersion: assignmentRaceTarget.targetMembership.version,
+            staffCode: "ASSIGNMENT-RACE"
+          }
+        );
+        const suspendedAssignmentRaceMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-assignment-race-membership", "2026-08-15T12:23:27.000Z"),
+          correctionFoundation.organization.id,
+          assignmentRaceTarget.targetMembership.id,
+          { expectedVersion: assignmentRaceTarget.targetMembership.version, status: "SUSPENDED" }
+        );
+        const assignmentRacePool = new Pool({
+          connectionString: correctionConnectionString,
+          application_name: "wp002-post-lock-assignment",
+          max: 1
+        });
+        const assignmentLockHolder = await activationObservationPool.connect();
+        try {
+          const assignmentRaceService = new CommonOrganizationRbacService({
+            database: createPostgresCommonDatabase(assignmentRacePool)
+          });
+          await assignmentLockHolder.query("BEGIN");
+          await assignmentLockHolder.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('wp002:organization:' || $1::text, 0))",
+            [correctionFoundation.organization.id]
+          );
+          const assignmentRejection = assert.rejects(
+            assignmentRaceService.changeMembershipStatus(
+              activationContext(correctionAdministratorContext, "post-lock-protected-assignment", "2026-08-15T12:23:28.000Z"),
+              correctionFoundation.organization.id,
+              assignmentRaceTarget.targetMembership.id,
+              { expectedVersion: suspendedAssignmentRaceMembership.version, status: "ACTIVE" }
+            ),
+            { status: 404, code: "RESOURCE_NOT_FOUND" }
+          );
+          await waitForSessionWaitEvent(environment, "wp002-post-lock-assignment", "Lock");
+          await assignmentLockHolder.query(
+            `INSERT INTO common.membership_roles (organization_id, membership_id, role_id, created_at)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-08-15T12:23:28.500Z'::timestamptz)`,
+            [
+              correctionFoundation.organization.id,
+              assignmentRaceTarget.targetMembership.id,
+              correctionFoundation.protectedRoles.ownerRoleId
+            ]
+          );
+          await assignmentLockHolder.query("COMMIT");
+          await assignmentRejection;
+        } finally {
+          await assignmentLockHolder.query("ROLLBACK").catch(() => undefined);
+          assignmentLockHolder.release();
+          await assignmentRacePool.end();
+        }
+
+        const stateRaceTarget = await createUnstaffedAuthorityTarget({
+          suffix: "post-lock-state-race-target",
+          fill: 0xa3,
+          timestamp: "2026-08-15T12:23:29.000Z"
+        });
+        await activationMutationService.createStaff(
+          activationContext(correctionOwnerContext, "create-state-race-staff", "2026-08-15T12:23:30.000Z"),
+          correctionFoundation.organization.id,
+          {
+            membershipId: stateRaceTarget.targetMembership.id,
+            expectedMembershipVersion: stateRaceTarget.targetMembership.version,
+            staffCode: "STATE-RACE"
+          }
+        );
+        const suspendedStateRaceMembership = await activationMutationService.changeMembershipStatus(
+          activationContext(correctionOwnerContext, "suspend-state-race-membership", "2026-08-15T12:23:31.000Z"),
+          correctionFoundation.organization.id,
+          stateRaceTarget.targetMembership.id,
+          { expectedVersion: stateRaceTarget.targetMembership.version, status: "SUSPENDED" }
+        );
+        const stateRacePool = new Pool({
+          connectionString: correctionConnectionString,
+          application_name: "wp002-post-lock-state",
+          max: 1
+        });
+        const stateLockHolder = await activationObservationPool.connect();
+        try {
+          const stateRaceService = new CommonOrganizationRbacService({
+            database: createPostgresCommonDatabase(stateRacePool)
+          });
+          await stateLockHolder.query("BEGIN");
+          await stateLockHolder.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('wp002:organization:' || $1::text, 0))",
+            [correctionFoundation.organization.id]
+          );
+          const stateRejection = assert.rejects(
+            stateRaceService.changeMembershipStatus(
+              activationContext(correctionOwnerContext, "post-lock-inactive-user", "2026-08-15T12:23:32.000Z"),
+              correctionFoundation.organization.id,
+              stateRaceTarget.targetMembership.id,
+              { expectedVersion: suspendedStateRaceMembership.version, status: "ACTIVE" }
+            ),
+            { status: 409, code: "STATE_CONFLICT" }
+          );
+          await waitForSessionWaitEvent(environment, "wp002-post-lock-state", "Lock");
+          await stateLockHolder.query(
+            "UPDATE common.users SET status = 'DISABLED', version = version + 1, updated_at = '2026-08-15T12:23:32.500Z'::timestamptz WHERE id = $1::uuid",
+            [stateRaceTarget.targetUser.id]
+          );
+          await stateLockHolder.query("COMMIT");
+          await stateRejection;
+        } finally {
+          await stateLockHolder.query("ROLLBACK").catch(() => undefined);
+          stateLockHolder.release();
+          await stateRacePool.end();
+        }
+
+        const duplicateRole = await activationMutationService.createRole(
+          activationContext(correctionOwnerContext, "create-duplicate-role-source", "2026-08-15T12:23:33.000Z"),
+          correctionFoundation.organization.id,
+          { roleKey: "duplicate_role_service", displayName: "Duplicate Role Source" }
+        );
+        const duplicateRoleContext = activationContext(
+          correctionOwnerContext,
+          "duplicate-role-service-conflict",
+          "2026-08-15T12:23:34.000Z"
+        );
+        await assert.rejects(
+          activationObservationService.createRole(
+            duplicateRoleContext,
+            correctionFoundation.organization.id,
+            { roleKey: duplicateRole.roleKey, displayName: "Duplicate Role Attempt" }
+          ),
+          { status: 409, code: "STATE_CONFLICT" }
+        );
+        const duplicateRoleAudit = (await activationObservationPool.query(
+          `SELECT action, outcome, reason_code AS "reasonCode", change_summary AS "changeSummary"
+           FROM common.audit_events
+           WHERE request_id = $1`,
+          [duplicateRoleContext.requestId]
+        )).rows;
+        assert.deepEqual(duplicateRoleAudit, [{
+          action: "administration.mutation.denied",
+          outcome: "DENIED",
+          reasonCode: "STATE_CONFLICT",
+          changeSummary: {}
+        }]);
+        assert.doesNotMatch(
+          JSON.stringify(duplicateRoleAudit),
+          /roles_business_key|duplicate key|insert into|duplicate_role_service/i
+        );
+
+        const concurrentRoleContexts = [
+          activationContext(correctionOwnerContext, "concurrent-role-one", "2026-08-15T12:23:35.000Z"),
+          activationContext(correctionOwnerContext, "concurrent-role-two", "2026-08-15T12:23:35.000Z")
+        ];
+        const concurrentRoleResults = await Promise.allSettled([
+          activationMutationService.createRole(
+            concurrentRoleContexts[0],
+            correctionFoundation.organization.id,
+            { roleKey: "concurrent_role_key", displayName: "Concurrent Role One" }
+          ),
+          activationObservationService.createRole(
+            concurrentRoleContexts[1],
+            correctionFoundation.organization.id,
+            { roleKey: "concurrent_role_key", displayName: "Concurrent Role Two" }
+          )
+        ]);
+        assert.equal(concurrentRoleResults.filter((result) => result.status === "fulfilled").length, 1);
+        assert.equal(
+          concurrentRoleResults.filter((result) => result.status === "rejected" && result.reason?.status === 409 && result.reason?.code === "STATE_CONFLICT").length,
+          1
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.roles WHERE organization_id = $1::uuid AND role_key = 'concurrent_role_key'",
+            [correctionFoundation.organization.id]
+          )).rows[0]?.count,
+          "1"
+        );
+        assert.deepEqual(
+          (await activationObservationPool.query(
+            `SELECT action, outcome, reason_code AS "reasonCode"
+             FROM common.audit_events
+             WHERE request_id = ANY($1::text[])
+             ORDER BY outcome`,
+            [concurrentRoleContexts.map((context) => context.requestId)]
+          )).rows,
+          [
+            { action: "administration.mutation.denied", outcome: "DENIED", reasonCode: "STATE_CONFLICT" },
+            { action: "role.created", outcome: "SUCCESS", reasonCode: "ROLE_CREATED" }
+          ]
+        );
+
+        const concurrentStaffTargets = await Promise.all([
+          createUnstaffedAuthorityTarget({
+            suffix: "concurrent-staff-one",
+            fill: 0xa4,
+            timestamp: "2026-08-15T12:23:36.000Z"
+          }),
+          createUnstaffedAuthorityTarget({
+            suffix: "concurrent-staff-two",
+            fill: 0xa5,
+            timestamp: "2026-08-15T12:23:36.000Z"
+          })
+        ]);
+        const concurrentStaffContexts = [
+          activationContext(correctionOwnerContext, "concurrent-staff-one", "2026-08-15T12:23:37.000Z"),
+          activationContext(correctionOwnerContext, "concurrent-staff-two", "2026-08-15T12:23:37.000Z")
+        ];
+        const concurrentStaffResults = await Promise.allSettled([
+          activationMutationService.createStaff(
+            concurrentStaffContexts[0],
+            correctionFoundation.organization.id,
+            {
+              membershipId: concurrentStaffTargets[0].targetMembership.id,
+              expectedMembershipVersion: concurrentStaffTargets[0].targetMembership.version,
+              staffCode: "CONCURRENT-STAFF-CODE"
+            }
+          ),
+          activationObservationService.createStaff(
+            concurrentStaffContexts[1],
+            correctionFoundation.organization.id,
+            {
+              membershipId: concurrentStaffTargets[1].targetMembership.id,
+              expectedMembershipVersion: concurrentStaffTargets[1].targetMembership.version,
+              staffCode: "CONCURRENT-STAFF-CODE"
+            }
+          )
+        ]);
+        assert.equal(concurrentStaffResults.filter((result) => result.status === "fulfilled").length, 1);
+        assert.equal(
+          concurrentStaffResults.filter((result) => result.status === "rejected" && result.reason?.status === 409 && result.reason?.code === "STATE_CONFLICT").length,
+          1
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.staff_profiles WHERE organization_id = $1::uuid AND staff_code = 'CONCURRENT-STAFF-CODE'",
+            [correctionFoundation.organization.id]
+          )).rows[0]?.count,
+          "1"
+        );
+        assert.deepEqual(
+          (await activationObservationPool.query(
+            `SELECT action, outcome, reason_code AS "reasonCode"
+             FROM common.audit_events
+             WHERE request_id = ANY($1::text[])
+               AND action IN ('staff.created', 'administration.mutation.denied')
+             ORDER BY outcome`,
+            [concurrentStaffContexts.map((context) => context.requestId)]
+          )).rows,
+          [
+            { action: "administration.mutation.denied", outcome: "DENIED", reasonCode: "STATE_CONFLICT" },
+            { action: "staff.created", outcome: "SUCCESS", reasonCode: "STAFF_CREATED" }
+          ]
+        );
+
+        const unknownFailureTarget = await createUnstaffedAuthorityTarget({
+          suffix: "unknown-unique-failure-target",
+          fill: 0xa6,
+          timestamp: "2026-08-15T12:23:38.000Z"
+        });
+        const unknownFailure = Object.assign(new Error("controlled unknown uniqueness failure"), {
+          code: "23505",
+          constraint: "unrecognized_constraint"
+        });
+        const unknownFailureContext = activationContext(
+          correctionOwnerContext,
+          "unknown-unique-failure",
+          "2026-08-15T12:23:39.000Z"
+        );
+        const unknownFailureDatabase = {
+          query: activationMutationDatabase.query,
+          transaction: (operation) => activationMutationDatabase.transaction((transaction) => operation({
+            query(statement, parameters) {
+              if (statement.includes("INSERT INTO common.staff_profiles AS staff_record")) throw unknownFailure;
+              return transaction.query(statement, parameters);
+            }
+          }))
+        };
+        const exactUnknownFailureService = new CommonOrganizationRbacService({ database: unknownFailureDatabase });
+        await assert.rejects(
+          exactUnknownFailureService.createStaff(
+            unknownFailureContext,
+            correctionFoundation.organization.id,
+            {
+              membershipId: unknownFailureTarget.targetMembership.id,
+              expectedMembershipVersion: unknownFailureTarget.targetMembership.version,
+              staffCode: "UNKNOWN-FAILURE"
+            }
+          ),
+          (error) => error === unknownFailure && error.status === undefined && error.code === "23505"
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.staff_profiles WHERE organization_id = $1::uuid AND membership_id = $2::uuid",
+            [correctionFoundation.organization.id, unknownFailureTarget.targetMembership.id]
+          )).rows[0]?.count,
+          "0"
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.audit_events WHERE request_id = $1",
+            [unknownFailureContext.requestId]
+          )).rows[0]?.count,
+          "0"
+        );
+
+        const separateOrganization = await rbac.createOrganization({
+          code: "wp002-separate-uniqueness",
+          legalName: "WP-002 Separate Uniqueness Organization",
+          displayName: "WP-002 Separate Uniqueness",
+          timezone: "Asia/Kathmandu",
+          defaultCurrency: "NPR",
+          firstOwnerUserId: "00000000-0000-7000-8000-0000000000c1",
+          expectedFirstOwnerUserVersion: 1,
+          staffCode: "CONCURRENT-STAFF-CODE",
+          joinedOn: "2026-08-15",
+          evidence: wp002Evidence("2026-08-15T12:23:40.000Z", "create-separate-uniqueness-organization")
+        });
+        const separateOrganizationSession = await insertAuthenticatedContextSession({
+          userId: "00000000-0000-7000-8000-0000000000c1",
+          organizationId: separateOrganization.organization.id,
+          membershipId: separateOrganization.membership.id,
+          timestamp: "2026-08-15T12:23:41.000Z",
+          fill: 0xa7
+        });
+        const separateOrganizationContext = tenantContext({
+          userId: "00000000-0000-7000-8000-0000000000c1",
+          organizationId: separateOrganization.organization.id,
+          membershipId: separateOrganization.membership.id,
+          sessionId: separateOrganizationSession.sessionId,
+          timestamp: "2026-08-15T12:23:42.000Z",
+          suffix: "separate-organization-uniqueness"
+        });
+        const separateOrganizationRole = await activationObservationService.createRole(
+          separateOrganizationContext,
+          separateOrganization.organization.id,
+          { roleKey: "concurrent_role_key", displayName: "Separate Organization Role" }
+        );
+        assert.equal(separateOrganization.staff.staffCode, "CONCURRENT-STAFF-CODE");
+        assert.equal(separateOrganizationRole.roleKey, "concurrent_role_key");
+
+        const liveHttpTarget = await createUnstaffedAuthorityTarget({
+          suffix: "live-http-duplicate-staff-target",
+          fill: 0xa8,
+          timestamp: "2026-08-15T12:23:43.000Z"
+        });
+        const liveReferenceTime = new Date();
+        const liveOwnerSession = await insertAuthenticatedContextSession({
+          userId: "00000000-0000-7000-8000-0000000000c1",
+          organizationId: correctionFoundation.organization.id,
+          membershipId: correctionFoundation.membership.id,
+          timestamp: liveReferenceTime.toISOString(),
+          fill: 0xa9
+        });
+        const liveOrigin = "https://wp002-correction.example.test";
+        const liveCsrfSigningKey = Buffer.alloc(32, 0xaa);
+        wp001Router = await createCommonAdministrationRouter({
+          environment: "test",
+          databaseUrl: correctionConnectionString,
+          csrfSigningKey: liveCsrfSigningKey,
+          throttleHmacKey: Buffer.alloc(32, 0xab),
+          allowedOrigins: new Set([liveOrigin]),
+          trustedProxyAddresses: new Set(["127.0.0.1"]),
+          secureCookie: false,
+          identifierFailureLimit: 10,
+          sourceFailureLimit: 50
+        });
+        wp001HttpServer = createServer(async (request, response) => {
+          if (!await wp001Router.handle(request, response)) response.writeHead(404).end();
+        });
+        await new Promise((resolve, reject) => {
+          wp001HttpServer.once("error", reject);
+          wp001HttpServer.listen(0, "127.0.0.1", resolve);
+        });
+        const liveAddress = wp001HttpServer.address();
+        assert.ok(liveAddress && typeof liveAddress === "object");
+        const liveRoot = `http://127.0.0.1:${liveAddress.port}`;
+        const liveHeaders = {
+          origin: liveOrigin,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "x-csrf-token": issueCsrfProof({
+            signingKey: liveCsrfSigningKey,
+            referenceTime: liveReferenceTime,
+            randomSource: () => Buffer.alloc(32, 0xac)
+          }),
+          cookie: `__Host-platform_session=${liveOwnerSession.sessionToken}`
+        };
+        const paddedReferenceResponse = await fetch(
+          `${liveRoot}/api/v1/organizations/${correctionFoundation.organization.id}/memberships/${correctionFoundation.membership.id}`,
+          {
+            method: "PATCH",
+            headers: liveHeaders,
+            body: JSON.stringify({ expectedVersion: clearedReference.version, administrativeReference: " PADDED-LIVE" })
+          }
+        );
+        assert.equal(paddedReferenceResponse.status, 422);
+        assert.equal((await paddedReferenceResponse.json()).code, "VALIDATION_FAILED");
+        const duplicateStaffResponse = await fetch(
+          `${liveRoot}/api/v1/organizations/${correctionFoundation.organization.id}/staff`,
+          {
+            method: "POST",
+            headers: liveHeaders,
+            body: JSON.stringify({
+              membershipId: liveHttpTarget.targetMembership.id,
+              expectedMembershipVersion: liveHttpTarget.targetMembership.version,
+              staffCode: "CONCURRENT-STAFF-CODE"
+            })
+          }
+        );
+        assert.equal(duplicateStaffResponse.status, 409);
+        const duplicateStaffProblem = await duplicateStaffResponse.json();
+        assert.equal(duplicateStaffProblem.code, "STATE_CONFLICT");
+        assert.doesNotMatch(
+          JSON.stringify(duplicateStaffProblem),
+          /staff_profiles_code_key|duplicate key|insert into|CONCURRENT-STAFF-CODE|sql/i
+        );
+        const duplicateRoleResponse = await fetch(
+          `${liveRoot}/api/v1/organizations/${correctionFoundation.organization.id}/roles`,
+          {
+            method: "POST",
+            headers: liveHeaders,
+            body: JSON.stringify({ roleKey: "concurrent_role_key", displayName: "Live Duplicate Role" })
+          }
+        );
+        assert.equal(duplicateRoleResponse.status, 409);
+        const duplicateRoleProblem = await duplicateRoleResponse.json();
+        assert.equal(duplicateRoleProblem.code, "STATE_CONFLICT");
+        assert.doesNotMatch(
+          JSON.stringify(duplicateRoleProblem),
+          /roles_business_key|duplicate key|insert into|concurrent_role_key|sql/i
+        );
+        await new Promise((resolve, reject) => wp001HttpServer.close((error) => error ? reject(error) : resolve()));
+        wp001HttpServer = undefined;
+        await wp001Router.close();
+        wp001Router = undefined;
+
+        const absentMembershipId = "00000000-0000-7000-8000-00000000f101";
+        const absentStaffId = "00000000-0000-7000-8000-00000000f102";
+        const absentRoleId = "00000000-0000-7000-8000-00000000f103";
+        const contextFor = (suffix, timestamp) => ({
+          ...correctionOwnerContext,
+          requestId: `wp002-request-${suffix}`,
+          correlationId: `wp002-correlation-${suffix}`,
+          referenceTime: new Date(timestamp)
+        });
+        const absentMembershipContext = contextFor("absent-membership-mutation", "2026-08-15T12:23:00.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentMembershipContext,
+          targetType: "membership",
+          suppliedIdentifiers: [absentMembershipId],
+          operation: () => activationMutationService.changeMembershipStatus(
+            absentMembershipContext,
+            correctionFoundation.organization.id,
+            absentMembershipId,
+            { expectedVersion: 1, status: "SUSPENDED" }
+          )
+        });
+        const foreignMembershipContext = contextFor("foreign-membership-mutation", "2026-08-15T12:23:10.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignMembershipContext,
+          targetType: "membership",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000d2"],
+          operation: () => activationMutationService.changeMembershipStatus(
+            foreignMembershipContext,
+            correctionFoundation.organization.id,
+            "00000000-0000-7000-8000-0000000000d2",
+            { expectedVersion: 1, status: "SUSPENDED" }
+          )
+        });
+
+        const absentStaffContext = contextFor("absent-staff-mutation", "2026-08-15T12:23:20.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentStaffContext,
+          targetType: "staff",
+          suppliedIdentifiers: [absentStaffId],
+          operation: () => activationMutationService.changeStaffStatus(
+            absentStaffContext,
+            correctionFoundation.organization.id,
+            absentStaffId,
+            { expectedVersion: 1, status: "INACTIVE" }
+          )
+        });
+        const foreignStaffContext = contextFor("foreign-staff-mutation", "2026-08-15T12:23:30.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignStaffContext,
+          targetType: "staff",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000e2"],
+          operation: () => activationMutationService.changeStaffStatus(
+            foreignStaffContext,
+            correctionFoundation.organization.id,
+            "00000000-0000-7000-8000-0000000000e2",
+            { expectedVersion: 1, status: "INACTIVE" }
+          )
+        });
+
+        const absentRoleContext = contextFor("absent-role-mutation", "2026-08-15T12:23:40.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentRoleContext,
+          targetType: "role",
+          suppliedIdentifiers: [absentRoleId],
+          operation: () => activationMutationService.patchRole(
+            absentRoleContext,
+            correctionFoundation.organization.id,
+            absentRoleId,
+            { expectedVersion: 1, displayName: "Absent role" }
+          )
+        });
+        const foreignRoleContext = contextFor("foreign-role-mutation", "2026-08-15T12:23:50.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignRoleContext,
+          targetType: "role",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000f2"],
+          operation: () => activationMutationService.patchRole(
+            foreignRoleContext,
+            correctionFoundation.organization.id,
+            "00000000-0000-7000-8000-0000000000f2",
+            { expectedVersion: 1, displayName: "Foreign role" }
+          )
+        });
+
+        const absentPermissionKey = "common.absent.assign";
+        const absentPermissionContext = contextFor("absent-role-permission-target", "2026-08-15T12:24:00.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentPermissionContext,
+          targetType: "role",
+          suppliedIdentifiers: [absentPermissionKey],
+          operation: () => activationMutationService.mutateRolePermission(
+            absentPermissionContext,
+            correctionFoundation.organization.id,
+            activationRole.id,
+            absentPermissionKey,
+            { expectedVersion: activationRole.version },
+            "ASSIGN"
+          )
+        });
+        const foreignRolePermissionContext = contextFor("foreign-role-permission-target", "2026-08-15T12:24:10.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignRolePermissionContext,
+          targetType: "role",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000f2"],
+          operation: () => activationMutationService.mutateRolePermission(
+            foreignRolePermissionContext,
+            correctionFoundation.organization.id,
+            "00000000-0000-7000-8000-0000000000f2",
+            "common.staff.read",
+            { expectedVersion: 1 },
+            "ASSIGN"
+          )
+        });
+
+        const unassignedRole = await activationMutationService.createRole(
+          correctionOwnerContext,
+          correctionFoundation.organization.id,
+          { roleKey: "unassigned_relation_probe", displayName: "Unassigned Relation Probe" }
+        );
+        const absentAssignmentContext = contextFor("absent-membership-role-assignment", "2026-08-15T12:24:20.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentAssignmentContext,
+          targetType: "membership",
+          suppliedIdentifiers: [unassignedRole.id],
+          operation: () => activationMutationService.mutateMembershipRole(
+            absentAssignmentContext,
+            correctionFoundation.organization.id,
+            activationTarget.targetMembership.id,
+            unassignedRole.id,
+            {
+              expectedMembershipVersion: activationTarget.targetMembership.version,
+              expectedRoleVersion: unassignedRole.version
+            },
+            "REMOVE"
+          )
+        });
+        const foreignAssignmentContext = contextFor("foreign-membership-role-assignment", "2026-08-15T12:24:30.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignAssignmentContext,
+          targetType: "role",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000f2"],
+          operation: () => activationMutationService.mutateMembershipRole(
+            foreignAssignmentContext,
+            correctionFoundation.organization.id,
+            activationTarget.targetMembership.id,
+            "00000000-0000-7000-8000-0000000000f2",
+            { expectedMembershipVersion: activationTarget.targetMembership.version, expectedRoleVersion: 1 },
+            "REMOVE"
+          )
+        });
+
+        const absentTransferContext = contextFor("absent-ownership-transfer-target", "2026-08-15T12:24:40.000Z");
+        await assertAuditedMutationNotFound({
+          context: absentTransferContext,
+          targetType: "membership",
+          suppliedIdentifiers: [absentMembershipId],
+          operation: () => activationMutationService.transferOwnership(
+            absentTransferContext,
+            correctionFoundation.organization.id,
+            {
+              replacementMembershipId: absentMembershipId,
+              expectedOwnerMembershipVersion: clearedReference.version,
+              expectedReplacementMembershipVersion: 1,
+              expectedOwnerRoleVersion: 1
+            }
+          )
+        });
+        const foreignTransferContext = contextFor("foreign-ownership-transfer-target", "2026-08-15T12:24:50.000Z");
+        await assertAuditedMutationNotFound({
+          context: foreignTransferContext,
+          targetType: "membership",
+          suppliedIdentifiers: ["00000000-0000-7000-8000-0000000000d2"],
+          operation: () => activationMutationService.transferOwnership(
+            foreignTransferContext,
+            correctionFoundation.organization.id,
+            {
+              replacementMembershipId: "00000000-0000-7000-8000-0000000000d2",
+              expectedOwnerMembershipVersion: clearedReference.version,
+              expectedReplacementMembershipVersion: 1,
+              expectedOwnerRoleVersion: 1
+            }
+          )
+        });
+
+        const denialAuditFailureContext = contextFor("denial-audit-insert-failure", "2026-08-15T12:25:00.000Z");
+        const denialAuditFailureService = new CommonOrganizationRbacService({
+          database: databaseFailingWhen(
+            (_statement, parameters) => parameters?.[5] === "administration.mutation.denied",
+            "controlled mutation denial audit failure"
+          )
+        });
+        await assert.rejects(
+          denialAuditFailureService.patchMembership(
+            denialAuditFailureContext,
+            correctionFoundation.organization.id,
+            absentMembershipId,
+            { expectedVersion: 1, administrativeReference: "SHOULD-NOT-PERSIST" }
+          ),
+          /controlled mutation denial audit failure/
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.audit_events WHERE request_id = $1",
+            [denialAuditFailureContext.requestId]
+          )).rows[0]?.count,
+          "0"
+        );
+        assert.equal(
+          (await activationObservationPool.query(
+            "SELECT count(*)::text AS count FROM common.memberships WHERE organization_id = $1::uuid AND administrative_reference = 'SHOULD-NOT-PERSIST'",
+            [correctionFoundation.organization.id]
+          )).rows[0]?.count,
+          "0"
+        );
+      } finally {
+        await Promise.all([activationMutationPool.end(), activationObservationPool.end()]);
+      }
+
+      const legacyOrganizationId = randomUUID();
+      const legacyMembershipId = randomUUID();
+      const legacyStaffId = randomUUID();
+      await wp001Pool.query(
+        "INSERT INTO common.organizations (id, code, legal_name, display_name) VALUES ($1::uuid, 'wp002-legacy', 'WP-002 Legacy Organization', 'WP-002 Legacy')",
+        [legacyOrganizationId]
+      );
+      await wp001Pool.query(
+        "INSERT INTO common.memberships (id, organization_id, user_id, status, joined_on) VALUES ($1::uuid, $2::uuid, '00000000-0000-7000-8000-0000000000c1', 'ACTIVE', DATE '2026-08-15')",
+        [legacyMembershipId, legacyOrganizationId]
+      );
+      await wp001Pool.query(
+        "INSERT INTO common.staff_profiles (id, organization_id, membership_id, staff_code, employment_status) VALUES ($1::uuid, $2::uuid, $3::uuid, 'LEGACY-OWNER', 'ACTIVE')",
+        [legacyStaffId, legacyOrganizationId, legacyMembershipId]
+      );
+      const legacyBootstrapSession = await insertAuthenticatedContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: legacyOrganizationId,
+        membershipId: legacyMembershipId,
+        timestamp: "2026-08-15T11:19:00.000Z",
+        fill: 0xa1
+      });
+      const legacyBootstrapContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: legacyOrganizationId,
+        membershipId: legacyMembershipId,
+        sessionId: legacyBootstrapSession.sessionId,
+        timestamp: "2026-08-15T11:19:30.000Z",
+        suffix: "pre-bootstrap-authority"
+      });
+      await assert.rejects(
+        rbac.evaluateAuthorization({
+          context: legacyBootstrapContext,
+          permissionKey: "common.organization.admin",
+          referenceTime: legacyBootstrapContext.referenceTime
+        }),
+        { status: 404, code: "RESOURCE_NOT_FOUND" },
+        "A contextual session used protected Owner authority before explicit bootstrap."
+      );
+      const bootstrapRace = await Promise.allSettled([
+        rbac.bootstrapOrganization({ organizationId: legacyOrganizationId, expectedOrganizationVersion: 1, firstOwnerMembershipId: legacyMembershipId, expectedMembershipVersion: 1, evidence: wp002Evidence("2026-08-15T11:20:00.000Z", "bootstrap-one") }),
+        rbac.bootstrapOrganization({ organizationId: legacyOrganizationId, expectedOrganizationVersion: 1, firstOwnerMembershipId: legacyMembershipId, expectedMembershipVersion: 1, evidence: wp002Evidence("2026-08-15T11:20:00.000Z", "bootstrap-two") })
+      ]);
+      assert.equal(bootstrapRace.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(bootstrapRace.filter((result) => result.status === "rejected" && result.reason?.code === "STATE_CONFLICT").length, 1);
+      assert.equal(await query(environment, `SELECT count(*) FROM common.roles WHERE organization_id = '${legacyOrganizationId}' AND is_builtin = true;`), "2");
+      assert.equal(await query(environment, `SELECT count(*) FROM common.role_permissions WHERE organization_id = '${legacyOrganizationId}';`), "41");
+      assert.deepEqual(
+        (await wp001Pool.query(
+          `SELECT status, revocation_reason AS "revocationReason"
+           FROM common.sessions
+           WHERE id = $1::uuid`,
+          [legacyBootstrapSession.sessionId]
+        )).rows,
+        [{ status: "REVOKED", revocationReason: "SESSION_REVOKED" }]
+      );
+      await assert.rejects(
+        service.currentPrincipal(
+          legacyBootstrapSession.sessionToken,
+          evidenceAt("2026-08-15T11:21:00.000Z", "bootstrap-session-revoked")
+        ),
+        { status: 401, code: "SESSION_REVOKED" }
+      );
+      await assert.rejects(
+        rbac.evaluateAuthorization({
+          context: { ...legacyBootstrapContext, referenceTime: new Date("2026-08-15T11:21:30.000Z") },
+          permissionKey: "common.organization.admin",
+          referenceTime: new Date("2026-08-15T11:21:30.000Z")
+        }),
+        { status: 404, code: "RESOURCE_NOT_FOUND" },
+        "The replaced bootstrap context used newly created Owner authority."
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(*)
+          FROM common.audit_events
+          WHERE organization_id = '${legacyOrganizationId}'
+            AND action = 'auth.session.revoked'
+            AND target_id = '${legacyBootstrapSession.sessionId}'
+            AND reason_code = 'SESSION_REVOKED';
+        `),
+        "1"
+      );
+      assert.equal(
+        await query(environment, `
+          SELECT count(DISTINCT request_id)::text || ':' || count(DISTINCT correlation_id)::text
+          FROM common.audit_events
+          WHERE organization_id = '${legacyOrganizationId}'
+            AND action IN ('auth.session.revoked', 'organization.owner.bootstrapped');
+        `),
+        "1:1",
+        "Bootstrap mutation, contextual-session revocation and administration audit did not share one cause."
+      );
+      const freshBootstrapSession = await insertAuthenticatedContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: legacyOrganizationId,
+        membershipId: legacyMembershipId,
+        timestamp: "2026-08-15T11:22:00.000Z",
+        fill: 0xb1
+      });
+      const freshBootstrapContext = tenantContext({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: legacyOrganizationId,
+        membershipId: legacyMembershipId,
+        sessionId: freshBootstrapSession.sessionId,
+        timestamp: "2026-08-15T11:23:00.000Z",
+        suffix: "fresh-bootstrap-owner"
+      });
+      assert.equal((await rbac.evaluateAuthorization({
+        context: freshBootstrapContext,
+        permissionKey: "common.organization.admin",
+        referenceTime: freshBootstrapContext.referenceTime
+      })).allowed, true);
+
+      const rollbackBootstrapOrganizationId = randomUUID();
+      const rollbackBootstrapMembershipId = randomUUID();
+      const rollbackBootstrapStaffId = randomUUID();
+      await wp001Pool.query(
+        "INSERT INTO common.organizations (id, code, legal_name, display_name) VALUES ($1::uuid, 'wp002-bootstrap-rollback', 'WP-002 Bootstrap Rollback Organization', 'WP-002 Bootstrap Rollback')",
+        [rollbackBootstrapOrganizationId]
+      );
+      await wp001Pool.query(
+        "INSERT INTO common.memberships (id, organization_id, user_id, status, joined_on) VALUES ($1::uuid, $2::uuid, '00000000-0000-7000-8000-0000000000c1', 'ACTIVE', DATE '2026-08-15')",
+        [rollbackBootstrapMembershipId, rollbackBootstrapOrganizationId]
+      );
+      await wp001Pool.query(
+        "INSERT INTO common.staff_profiles (id, organization_id, membership_id, staff_code, employment_status) VALUES ($1::uuid, $2::uuid, $3::uuid, 'ROLLBACK-OWNER', 'ACTIVE')",
+        [rollbackBootstrapStaffId, rollbackBootstrapOrganizationId, rollbackBootstrapMembershipId]
+      );
+      const rollbackBootstrapSession = await insertAuthenticatedContextSession({
+        userId: "00000000-0000-7000-8000-0000000000c1",
+        organizationId: rollbackBootstrapOrganizationId,
+        membershipId: rollbackBootstrapMembershipId,
+        timestamp: "2026-08-15T11:24:00.000Z",
+        fill: 0xb2
+      });
+      const rollbackBootstrapEvidence = wp002Evidence(
+        "2026-08-15T11:25:00.000Z",
+        "bootstrap-audit-failure"
+      );
+      const rollbackBootstrapService = new CommonOrganizationRbacService({
+        database: {
+          query: database.query,
+          transaction: (operation) => database.transaction((transaction) => operation({
+            query(statement, parameters) {
+              if (parameters?.[5] === "organization.owner.bootstrapped") {
+                throw new Error("controlled bootstrap administration audit failure");
+              }
+              return transaction.query(statement, parameters);
+            }
+          }))
+        }
+      });
+      await assert.rejects(
+        rollbackBootstrapService.bootstrapOrganization({
+          organizationId: rollbackBootstrapOrganizationId,
+          expectedOrganizationVersion: 1,
+          firstOwnerMembershipId: rollbackBootstrapMembershipId,
+          expectedMembershipVersion: 1,
+          evidence: rollbackBootstrapEvidence
+        }),
+        /controlled bootstrap administration audit failure/
+      );
+      assert.equal(
+        await query(environment, `SELECT count(*) FROM common.roles WHERE organization_id = '${rollbackBootstrapOrganizationId}';`),
+        "0"
+      );
+      assert.equal(
+        await query(environment, `SELECT count(*) FROM common.membership_roles WHERE organization_id = '${rollbackBootstrapOrganizationId}';`),
+        "0"
+      );
+      assert.equal(
+        await query(environment, `SELECT status FROM common.sessions WHERE id = '${rollbackBootstrapSession.sessionId}';`),
+        "ACTIVE"
+      );
+      assert.equal(
+        (await wp001Pool.query(
+          "SELECT count(*)::text AS count FROM common.audit_events WHERE request_id = $1",
+          [rollbackBootstrapEvidence.requestId]
+        )).rows[0]?.count,
+        "0"
+      );
+      assert.equal(await query(environment, `SELECT count(*) FROM common.audit_events WHERE action IN ('user.created','user.credential.established','user.status.changed') AND organization_id IS NULL AND (change_summary::text ~* 'email|username|credential|password|token|cookie|secret');`), "0");
+
       await expectSqlFailure(environment, "INSERT INTO common.roles (id, role_key, display_name) VALUES ('00000000-0000-7000-8000-000000000201','missing_org','Missing Org');", "Non-null tenant key");
       await expectSqlFailure(environment, "INSERT INTO common.staff_profiles (id, organization_id, membership_id, staff_code) VALUES ('00000000-0000-7000-8000-000000000202','00000000-0000-7000-8000-0000000000a1','00000000-0000-7000-8000-0000000000d2','CROSS');", "Cross-tenant staff membership");
       await expectSqlFailure(environment, "INSERT INTO common.membership_roles (organization_id, membership_id, role_id) VALUES ('00000000-0000-7000-8000-0000000000a1','00000000-0000-7000-8000-0000000000d1','00000000-0000-7000-8000-0000000000f2');", "Cross-tenant role assignment");
@@ -2211,24 +4802,24 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       await waitForSessionWaitEvent(environment, lockApplicationName, "Timeout");
       const lockTimeout = await migrate(environment, port);
       assert.notEqual(lockTimeout.status, 0, "Migration runner ignored the bounded advisory lock timeout.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
       assert.equal((await lockHolder.completed).status, 0, "Advisory-lock fixture failed to release its lock.");
 
       temporaryMigrations = await mkdtemp(join(tmpdir(), "day4-migrations-"));
       await copyMigrationFixture("database/migrations", temporaryMigrations);
-      const lastMigration = join(temporaryMigrations, "common/20260815T000000Z_common_create-tenant-authentication-foundation.sql");
+      const lastMigration = join(temporaryMigrations, "common/20260815T120000Z_common_add-organization-rbac-administration.sql");
       await appendFile(lastMigration, "\n-- deliberate checksum-change fixture\n");
       const changedChecksum = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(changedChecksum.status, 0, "Changed migration checksum unexpectedly passed.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
 
-      await writeFile(lastMigration, await readFile("database/migrations/common/20260815T000000Z_common_create-tenant-authentication-foundation.sql"));
+      await writeFile(lastMigration, await readFile("database/migrations/common/20260815T120000Z_common_add-organization-rbac-administration.sql"));
       const firstMigration = join(temporaryMigrations, "common/20260810T134530Z_common_create-namespaces.sql");
       const firstMigrationContent = await readFile(firstMigration, "utf8");
       await rm(firstMigration);
       const missingHistory = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(missingHistory.status, 0, "Missing applied migration history unexpectedly passed.");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
       await writeFile(firstMigration, firstMigrationContent);
 
       const failingMigration = join(temporaryMigrations, "common/20980101T000000Z_common_transaction-rollback-probe.sql");
@@ -2239,7 +4830,7 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       const failedTransaction = await migrate(environment, port, temporaryMigrations);
       assert.notEqual(failedTransaction.status, 0, "Deliberately failing migration unexpectedly passed.");
       assert.equal(await query(environment, "SELECT to_regclass('common.transaction_rollback_probe');"), "");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "5");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
       await rm(failingMigration);
 
       await writeFile(
@@ -2248,9 +4839,9 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       );
       const forwardCorrection = await migrate(environment, port, temporaryMigrations);
       assert.equal(forwardCorrection.status, 0, "Reviewed forward-correction fixture failed.");
-      assert.match(forwardCorrection.stdout, /6 known, 1 applied/);
+      assert.match(forwardCorrection.stdout, /7 known, 1 applied/);
       assert.equal(await query(environment, "SELECT to_regclass('common.forward_correction_probe');"), "common.forward_correction_probe");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "6");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "7");
 
       await writeFile(
         join(temporaryMigrations, "common/20990102T000000Z_common_change-string-mode-fixture.sql"),
@@ -2270,14 +4861,14 @@ if (process.env.DAY4_REPEATED_SIGNAL_SCENARIO) {
       );
       const knownStringMode = await migrate(environment, port, temporaryMigrations);
       assertCommandSucceeded(knownStringMode, "Known string-parsing mode migration verification");
-      assert.match(knownStringMode.stdout, /8 known, 2 applied/);
+      assert.match(knownStringMode.stdout, /9 known, 2 applied/);
       assert.equal(await query(environment, "SELECT to_regclass('common.string_mode_probe');"), "common.string_mode_probe");
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "8");
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "9");
 
       const fixtureNoOp = await migrate(environment, port, temporaryMigrations);
       assertCommandSucceeded(fixtureNoOp, "Fixture migration no-op verification");
-      assert.match(fixtureNoOp.stdout, /8 known, 0 applied/);
-      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "8");
+      assert.match(fixtureNoOp.stdout, /9 known, 0 applied/);
+      assert.equal(await query(environment, "SELECT count(*) FROM common.schema_migrations;"), "9");
     } catch (error) {
       primaryFailure = error;
     } finally {

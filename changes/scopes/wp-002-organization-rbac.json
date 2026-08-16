@@ -1,0 +1,81 @@
+{
+  "taskId": "wp-002-organization-rbac",
+  "branch": "feature/common/wp-002-organization-rbac",
+  "area": "common",
+  "owner": "Common Core organization administration and authorization",
+  "base": "f5205bd79ece165fafaba299f0d5cfbefe9a5847",
+  "permittedPaths": [
+    "apps/api/src/common-administration-routes.ts",
+    "apps/api/src/server.ts",
+    "changes/scopes/wp-002-organization-rbac.json",
+    "database/migrations/common/20260815T120000Z_common_add-organization-rbac-administration.sql",
+    "docs/architecture/api-integration-contract-register.md",
+    "docs/architecture/common-api-authentication-organization-contracts.md",
+    "docs/architecture/common-database-schema.md",
+    "docs/architecture/data-dictionary-ownership-register.md",
+    "docs/architecture/governance-registers.md",
+    "docs/architecture/traceability.md",
+    "openapi/v1/platform.openapi.json",
+    "packages/common/src/index.ts",
+    "packages/common/src/organization-rbac.ts",
+    "packages/contracts/src/common-api-validation.ts",
+    "packages/contracts/src/common-api.ts",
+    "tests/contracts/common-api.test.mjs",
+    "tests/contracts/wp-002-organization-rbac.test.mjs",
+    "tests/database/common-schema.integration.test.mjs",
+    "tests/development/api-administration.test.mjs"
+  ],
+  "crossTrack": [
+    {
+      "path": "apps/api/**",
+      "reason": "Composes Common-owned organization administration and RBAC services into the shared HTTP API without moving ownership into the composition layer."
+    },
+    {
+      "path": "changes/scopes/wp-002-organization-rbac.json",
+      "reason": "Required machine-readable declaration for the approved WP-002 Common branch."
+    },
+    {
+      "path": "docs/architecture/**",
+      "reason": "Records WP-002 administration, ownership protection, authorization, audit, privacy and deferral boundaries."
+    },
+    {
+      "path": "openapi/v1/platform.openapi.json",
+      "reason": "Adds only the approved Common administration routes and keeps shared public contracts aligned with runtime behavior."
+    },
+    {
+      "path": "tests/contracts/**",
+      "reason": "Provides independent catalogue, route, privacy, lifecycle and compatibility verification."
+    },
+    {
+      "path": "tests/database/common-schema.integration.test.mjs",
+      "reason": "Verifies the forward Common migration and genuine PostgreSQL concurrency for owner protection, delegation, authorization and bootstrap."
+    },
+    {
+      "path": "tests/development/**",
+      "reason": "Verifies native HTTP composition, exact public route exposure, privacy, authentication and fail-closed administration behavior."
+    }
+  ],
+  "contractImpact": "additive /api/v1 Common organization, membership, staff, role, assignment and permission-catalogue administration plus reusable internal authorization evaluation; frozen WP-001 authentication behavior is preserved",
+  "migrationImpact": "one append-only Common forward migration inserts exactly 21 Common permissions, adds bounded membership administration metadata and constrains the WP-002 audit catalogue; no production organization, user, membership, role or assignment data",
+  "compatibility": "additive",
+  "requiredReview": [
+    "independent read-only critical-package review",
+    "Common Core security and privacy review",
+    "tenant-isolation and authorization review",
+    "database migration and concurrency review",
+    "OpenAPI compatibility review"
+  ],
+  "requiredTests": [
+    "pnpm scope:validate",
+    "pnpm migration:validate",
+    "pnpm test:contracts",
+    "pnpm openapi:validate",
+    "pnpm db:test",
+    "pnpm repository:policy",
+    "pnpm format:check",
+    "pnpm lint",
+    "pnpm typecheck",
+    "pnpm verify"
+  ],
+  "status": "active"
+}

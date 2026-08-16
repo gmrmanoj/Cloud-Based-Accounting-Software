@@ -5,12 +5,13 @@ import {
   createCommonAuthenticationRouter,
   readCommonAuthenticationConfiguration
 } from "./common-auth-routes.ts";
+import { createCommonAdministrationRouter } from "./common-administration-routes.ts";
 
 const configuration = readServerConfiguration();
 const readiness = createReadinessProbe(configuration);
-const authentication = await createCommonAuthenticationRouter(
-  readCommonAuthenticationConfiguration(configuration.databaseUrl)
-);
+const commonConfiguration = readCommonAuthenticationConfiguration(configuration.databaseUrl);
+const authentication = await createCommonAuthenticationRouter(commonConfiguration);
+const administration = await createCommonAdministrationRouter(commonConfiguration);
 
 const sendJson = (response: import("node:http").ServerResponse, statusCode: number, payload: Record<string, string>) => {
   response.writeHead(statusCode, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -20,6 +21,7 @@ const sendJson = (response: import("node:http").ServerResponse, statusCode: numb
 const server = createServer(async (request, response) => {
   const path = new URL(request.url ?? "/", "http://localhost").pathname;
   if (await authentication.handle(request, response)) return;
+  if (await administration.handle(request, response)) return;
   if (request.method !== "GET") return sendJson(response, 405, { error: "method_not_allowed" });
   if (path === "/") return sendJson(response, 200, { service: "cloud-accounting-api", environment: configuration.environment });
   if (path === `${apiBasePath}/health/live`) return sendJson(response, 200, { status: "ok" });
@@ -37,6 +39,7 @@ const server = createServer(async (request, response) => {
 const shutdown = async () => {
   server.close();
   await authentication.close();
+  await administration.close();
   await readiness.close();
 };
 

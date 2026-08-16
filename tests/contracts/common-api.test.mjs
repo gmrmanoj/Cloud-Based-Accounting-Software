@@ -764,7 +764,7 @@ test("all independent fail-open review probes now fail closed", () => {
   });
 });
 
-test("contract documentation records WP-001 tenant non-disclosure, strict expiry and bounded deferrals", async () => {
+test("contract documentation records frozen WP-001 safety and bounded WP-002 deferrals", async () => {
   const document = await readFile("docs/architecture/common-api-authentication-organization-contracts.md", "utf8");
   for (const phrase of [
     "Authentication is necessary but never sufficient",
@@ -774,6 +774,7 @@ test("contract documentation records WP-001 tenant non-disclosure, strict expiry
     "cannot grant membership or elevate permissions",
     "30-minute idle expiry",
     "eight-hour absolute expiry",
-    "does not implement organization/user/staff/membership administration"
+    "keeps its administration-event catalogue separate",
+    "does not implement invitations, recovery"
   ]) assert.match(document, new RegExp(phrase, "i"));
 });

@@ -1,4 +1,5 @@
 import {
+  COMMON_PERMISSION_CATALOGUE,
   MEMBERSHIP_STATUSES,
   ORGANIZATION_STATUSES,
   PROBLEM_CODES_BY_STATUS,
@@ -7,14 +8,29 @@ import {
   SECURITY_AUDIT_RULES,
   SECURITY_AUDIT_SOURCES,
   SESSION_STATUSES,
+  STAFF_STATUSES,
+  ROLE_STATUSES,
   USER_STATUSES,
   type AuthenticatedPrincipal,
   type IsoUtcTimestamp,
+  type MembershipPatchRequest,
+  type MembershipRoleMutationRequest,
+  type MembershipStatusRequest,
+  type OrganizationPatchRequest,
+  type OrganizationStatusRequest,
+  type OwnershipTransferRequest,
   type ProblemDetails,
   type ProblemStatus,
+  type RoleCreateRequest,
+  type RolePatchRequest,
+  type RolePermissionMutationRequest,
+  type RoleStatusRequest,
   type SecurityAuditEvent,
   type SelectActiveOrganizationRequest,
   type SignInRequest,
+  type StaffCreateRequest,
+  type StaffPatchRequest,
+  type StaffStatusRequest,
   type ValidationIssue
 } from "./common-api.ts";
 
@@ -22,11 +38,14 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const UTC_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/;
 const BUSINESS_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ORGANIZATION_CODE_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+const ROLE_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const STAFF_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PERMISSION_KEY_PATTERN = /^[a-z]+\.[a-z_]+\.[a-z_]+$/;
 const MACHINE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
 const RAW_LOGIN_IDENTIFIER_PATTERN = /^(?=.*\S).+$/u;
 const PROHIBITED_LOGIN_IDENTIFIER_CHARACTER_PATTERN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 const PROHIBITED_PUBLIC_FIELD_PATTERN =
-  /(?:password|passwordhash|permissions?|access.?token|refresh.?token|session.?token|cookie|secret|credential|recovery.?token|storage.?key|login.?identifier|username|email)/i;
+  /(?:password|passwordhash|access.?token|refresh.?token|session.?token|cookie|secret|credential|recovery.?token|storage.?key|login.?identifier|username|email)/i;
 const PROBLEM_STATUSES = [400, 401, 403, 404, 409, 422, 429, 500] as const;
 const MAX_PUBLIC_INSPECTION_DEPTH = 16;
 const MAX_PUBLIC_INSPECTION_NODES = 256;
@@ -207,6 +226,9 @@ const codePointLength = (value: string) => [...value].length;
 
 const isBoundedString = (value: unknown, maximum: number): value is string =>
   typeof value === "string" && codePointLength(value) <= maximum && value.trim().length > 0;
+
+const isUnpaddedBoundedString = (value: unknown, maximum: number): value is string =>
+  isBoundedString(value, maximum) && value.trim() === value;
 
 const includes = <T extends string>(values: readonly T[], value: unknown): value is T =>
   typeof value === "string" && values.some((candidate) => candidate === value);
@@ -507,6 +529,149 @@ export const validateOrganizationSelection = (value: unknown): ValidationResult<
     };
   }
   return { valid: true, value: { organizationId } };
+};
+
+const invalidAdministrationRequest = (field: string, message: string): ValidationFailure => ({
+  valid: false,
+  issues: [{ code: "INVALID_ADMINISTRATION_REQUEST", field, message }]
+});
+
+const isPositiveVersion = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const isOptionalBoundedString = (value: unknown, maximum: number): value is string | undefined =>
+  value === undefined || isBoundedString(value, maximum);
+
+export const isPermissionKey = (value: unknown): value is string =>
+  typeof value === "string" && PERMISSION_KEY_PATTERN.test(value);
+
+export const isApprovedCommonPermissionKey = (
+  value: unknown
+): value is (typeof COMMON_PERMISSION_CATALOGUE)[number] => includes(COMMON_PERMISSION_CATALOGUE, value);
+
+export const validateOrganizationPatch = (value: unknown): ValidationResult<OrganizationPatchRequest> => {
+  const record = inspectPlainRecord(value);
+  if (
+    record === null ||
+    !hasExactKeys(record, ["expectedVersion"], ["legalName", "displayName", "timezone", "defaultCurrency"])
+  ) return invalidAdministrationRequest("$", "Only approved organization fields are accepted.");
+  const legalName = record.get("legalName");
+  const displayName = record.get("displayName");
+  const timezone = record.get("timezone");
+  const defaultCurrency = record.get("defaultCurrency");
+  if (!isPositiveVersion(record.get("expectedVersion"))) return invalidAdministrationRequest("expectedVersion", "A positive integer version is required.");
+  if (record.size === 1) return invalidAdministrationRequest("$", "At least one organization field must change.");
+  if (!isOptionalBoundedString(legalName, 200)) return invalidAdministrationRequest("legalName", "legalName must be a non-empty string of at most 200 characters.");
+  if (!isOptionalBoundedString(displayName, 200)) return invalidAdministrationRequest("displayName", "displayName must be a non-empty string of at most 200 characters.");
+  if (!isOptionalBoundedString(timezone, 100)) return invalidAdministrationRequest("timezone", "timezone must be a non-empty string of at most 100 characters.");
+  if (defaultCurrency !== undefined && (typeof defaultCurrency !== "string" || !/^[A-Z]{3}$/.test(defaultCurrency))) return invalidAdministrationRequest("defaultCurrency", "defaultCurrency must be an uppercase three-letter code.");
+  return {
+    valid: true,
+    value: {
+      expectedVersion: record.get("expectedVersion") as number,
+      ...(legalName === undefined ? {} : { legalName }),
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(timezone === undefined ? {} : { timezone }),
+      ...(defaultCurrency === undefined ? {} : { defaultCurrency })
+    }
+  };
+};
+
+export const validateOrganizationStatus = (value: unknown): ValidationResult<OrganizationStatusRequest> => {
+  const record = inspectPlainRecord(value);
+  const status = record?.get("status");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "status"]) || !isPositiveVersion(record.get("expectedVersion")) || (status !== "INACTIVE" && status !== "ARCHIVED")) {
+    return invalidAdministrationRequest("$", "A positive expectedVersion and an INACTIVE or ARCHIVED status are required.");
+  }
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, status } };
+};
+
+export const validateMembershipPatch = (value: unknown): ValidationResult<MembershipPatchRequest> => {
+  const record = inspectPlainRecord(value);
+  const reference = record?.get("administrativeReference");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "administrativeReference"])) return invalidAdministrationRequest("$", "Only expectedVersion and administrativeReference are accepted.");
+  if (!isPositiveVersion(record.get("expectedVersion"))) return invalidAdministrationRequest("expectedVersion", "A positive integer version is required.");
+  if (reference !== null && !isUnpaddedBoundedString(reference, 128)) return invalidAdministrationRequest("administrativeReference", "administrativeReference must be null or an unpadded non-empty string of at most 128 characters.");
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, administrativeReference: reference as string | null } };
+};
+
+export const validateMembershipStatus = (value: unknown): ValidationResult<MembershipStatusRequest> => {
+  const record = inspectPlainRecord(value);
+  const status = record?.get("status");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "status"]) || !isPositiveVersion(record.get("expectedVersion")) || !includes(["ACTIVE", "SUSPENDED", "ENDED"] as const, status)) {
+    return invalidAdministrationRequest("$", "A positive expectedVersion and an ACTIVE, SUSPENDED or ENDED status are required.");
+  }
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, status } };
+};
+
+export const validateStaffCreate = (value: unknown): ValidationResult<StaffCreateRequest> => {
+  const record = inspectPlainRecord(value);
+  const membershipId = record?.get("membershipId");
+  const staffCode = record?.get("staffCode");
+  const jobTitle = record?.get("jobTitle");
+  if (record === null || !hasExactKeys(record, ["membershipId", "expectedMembershipVersion", "staffCode"], ["jobTitle"]) || !isUuid(membershipId) || !isPositiveVersion(record.get("expectedMembershipVersion")) || typeof staffCode !== "string" || !STAFF_CODE_PATTERN.test(staffCode) || !isOptionalBoundedString(jobTitle, 200)) {
+    return invalidAdministrationRequest("$", "Valid membership, version, staffCode and optional jobTitle fields are required.");
+  }
+  return { valid: true, value: { membershipId, expectedMembershipVersion: record.get("expectedMembershipVersion") as number, staffCode, ...(jobTitle === undefined ? {} : { jobTitle }) } };
+};
+
+export const validateStaffPatch = (value: unknown): ValidationResult<StaffPatchRequest> => {
+  const record = inspectPlainRecord(value);
+  const staffCode = record?.get("staffCode");
+  const jobTitle = record?.get("jobTitle");
+  if (record === null || !hasExactKeys(record, ["expectedVersion"], ["staffCode", "jobTitle"]) || !isPositiveVersion(record.get("expectedVersion")) || record.size === 1 || (staffCode !== undefined && (typeof staffCode !== "string" || !STAFF_CODE_PATTERN.test(staffCode))) || (jobTitle !== undefined && jobTitle !== null && !isBoundedString(jobTitle, 200))) {
+    return invalidAdministrationRequest("$", "A positive version and at least one valid staff field are required.");
+  }
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, ...(staffCode === undefined ? {} : { staffCode }), ...(jobTitle === undefined ? {} : { jobTitle: jobTitle as string | null }) } };
+};
+
+export const validateStaffStatus = (value: unknown): ValidationResult<StaffStatusRequest> => {
+  const record = inspectPlainRecord(value);
+  const status = record?.get("status");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "status"]) || !isPositiveVersion(record.get("expectedVersion")) || !includes(STAFF_STATUSES, status)) return invalidAdministrationRequest("$", "A positive version and valid staff status are required.");
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, status } };
+};
+
+export const validateRoleCreate = (value: unknown): ValidationResult<RoleCreateRequest> => {
+  const record = inspectPlainRecord(value);
+  const roleKey = record?.get("roleKey");
+  const displayName = record?.get("displayName");
+  if (record === null || !hasExactKeys(record, ["roleKey", "displayName"]) || typeof roleKey !== "string" || !ROLE_KEY_PATTERN.test(roleKey) || !isBoundedString(displayName, 200)) return invalidAdministrationRequest("$", "A valid custom roleKey and displayName are required.");
+  if (roleKey === "organization_owner" || roleKey === "organization_admin") return invalidAdministrationRequest("roleKey", "Protected role keys cannot be created through the public API.");
+  return { valid: true, value: { roleKey, displayName } };
+};
+
+export const validateRolePatch = (value: unknown): ValidationResult<RolePatchRequest> => {
+  const record = inspectPlainRecord(value);
+  const displayName = record?.get("displayName");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "displayName"]) || !isPositiveVersion(record.get("expectedVersion")) || !isBoundedString(displayName, 200)) return invalidAdministrationRequest("$", "A positive version and displayName are required.");
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, displayName } };
+};
+
+export const validateRoleStatus = (value: unknown): ValidationResult<RoleStatusRequest> => {
+  const record = inspectPlainRecord(value);
+  const status = record?.get("status");
+  if (record === null || !hasExactKeys(record, ["expectedVersion", "status"]) || !isPositiveVersion(record.get("expectedVersion")) || !includes(ROLE_STATUSES, status)) return invalidAdministrationRequest("$", "A positive version and valid role status are required.");
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number, status } };
+};
+
+export const validateRolePermissionMutation = (value: unknown): ValidationResult<RolePermissionMutationRequest> => {
+  const record = inspectPlainRecord(value);
+  if (record === null || !hasExactKeys(record, ["expectedVersion"]) || !isPositiveVersion(record.get("expectedVersion"))) return invalidAdministrationRequest("expectedVersion", "A positive expectedVersion is required.");
+  return { valid: true, value: { expectedVersion: record.get("expectedVersion") as number } };
+};
+
+export const validateMembershipRoleMutation = (value: unknown): ValidationResult<MembershipRoleMutationRequest> => {
+  const record = inspectPlainRecord(value);
+  if (record === null || !hasExactKeys(record, ["expectedMembershipVersion", "expectedRoleVersion"]) || !isPositiveVersion(record.get("expectedMembershipVersion")) || !isPositiveVersion(record.get("expectedRoleVersion"))) return invalidAdministrationRequest("$", "Positive membership and role versions are required.");
+  return { valid: true, value: { expectedMembershipVersion: record.get("expectedMembershipVersion") as number, expectedRoleVersion: record.get("expectedRoleVersion") as number } };
+};
+
+export const validateOwnershipTransfer = (value: unknown): ValidationResult<OwnershipTransferRequest> => {
+  const record = inspectPlainRecord(value);
+  const replacementMembershipId = record?.get("replacementMembershipId");
+  if (record === null || !hasExactKeys(record, ["replacementMembershipId", "expectedOwnerMembershipVersion", "expectedReplacementMembershipVersion", "expectedOwnerRoleVersion"]) || !isUuid(replacementMembershipId) || !isPositiveVersion(record.get("expectedOwnerMembershipVersion")) || !isPositiveVersion(record.get("expectedReplacementMembershipVersion")) || !isPositiveVersion(record.get("expectedOwnerRoleVersion"))) return invalidAdministrationRequest("$", "A replacement membership and all positive expected versions are required.");
+  return { valid: true, value: { replacementMembershipId, expectedOwnerMembershipVersion: record.get("expectedOwnerMembershipVersion") as number, expectedReplacementMembershipVersion: record.get("expectedReplacementMembershipVersion") as number, expectedOwnerRoleVersion: record.get("expectedOwnerRoleVersion") as number } };
 };
 
 export const validateAuthenticatedPrincipal = (

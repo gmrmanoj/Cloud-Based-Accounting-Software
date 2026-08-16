@@ -54,4 +54,25 @@
 | PostgreSQL-backed identifier/source throttling with no raw keys | throttle table/function/service; multi-instance integration tests |
 | Pre-context Common authentication events reuse append-only `audit_events` without tenant or secret leakage | constrained forward migration; audit catalogue/database tests |
 | Public route, runtime type, OpenAPI and documentation parity | `common-auth-routes.ts`; Common contract/OpenAPI/API tests |
-| Day 9/10 administration, recovery and RBAC remain deferred | scope declaration; architecture boundary tests; complete diff review |
+| Day 9/10 administration and RBAC do not leak into the bounded WP-001 commit | WP-001 scope declaration; architecture boundary tests; separate WP-002 forward migration and scope |
+
+## Revised WP-002 organization administration and RBAC traceability
+
+| Requirement | Evidence/test |
+|---|---|
+| Exact 21-key production catalogue; no audit, permission-admin or future-domain keys | WP-002 forward migration; `COMMON_PERMISSION_CATALOGUE`; contract and PostgreSQL catalogue assertions |
+| Exact protected owner/admin mappings, protected-role mutation rules and no inferred legacy authority | `PROTECTED_ROLE_PERMISSION_MAPPINGS`; bootstrap service; mapping, protected-assignment and legacy bootstrap tests |
+| Organization/global-user/membership/staff/role lifecycles use optimistic versions and terminal archival/end rules | Common administration service and validators; lifecycle, stale-version and PostgreSQL integration tests |
+| Internal creation, credential, provisioning, bootstrap and reactivation services have no HTTP/header/claim/environment exposure | exported internal TypeScript interfaces; exact route inventory and forbidden-exposure contract/development tests |
+| Public administration route list and OpenAPI are exact; no public membership creation, reactivation or catalogue mutation | `common-administration-routes.ts`; `platform.openapi.json`; route parity/absence tests |
+| Organization administrators cannot search global identity or manage credential/user lifecycle | request/response contracts and route inventory; identity-field/secret inspection tests |
+| Reusable evaluator re-reads PostgreSQL, uses exact permission and existing client/branch grant relationships, and fails closed | `organization-rbac.ts`; authorization, scope isolation and concurrent authority-removal tests |
+| Delegation ceiling prevents self-escalation after transaction locking | custom-role permission/assignment service; administrator/protected-role denial and PostgreSQL delegation race tests |
+| Membership/staff reactivation cannot activate dormant protected authority outside the delegation ceiling | post-lock target-chain and protected-assignment revalidation; Owner/Admin positive/negative, rollback, session and separate-pool race tests |
+| Every active organization retains a fully active protected owner and transfer is atomic | advisory-lock owner checks; concurrent owner suspension, last-owner global-user denial and ownership tests |
+| Material authority changes revoke affected contextual sessions; global disable/archive revokes all user sessions | revocation service; frozen event pair plus administration-cause and lifecycle integration assertions |
+| Inactive organization reactivation is internal and requires complete live owner chain; archived/incomplete candidates fail | internal reactivation service; complete, incomplete and archived PostgreSQL fixtures |
+| Successful/denied administration uses a separate safe audit catalogue without identity or credential leakage | WP-002 audit constraint; contracts; audit privacy and transactional denial tests |
+| Administrative references and known organization-local uniqueness conflicts have deterministic public semantics | literal validator/OpenAPI/HTTP tests; direct-service persistence checks; exact-constraint savepoint, audit and separate-pool duplicate tests |
+| Offline frozen dependency preparation leaves lockfile and tracked state unchanged | scope evidence; `wp-002-organization-rbac.test.mjs`; recorded pre/post SHA-256 and Git status |
+| Genuine PostgreSQL serialization covers ownership, delegation, live authorization and bootstrap | isolated `.test` database suite with simultaneous transactions and advisory-lock assertions |

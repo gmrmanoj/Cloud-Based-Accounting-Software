@@ -21,18 +21,18 @@ Application tables are prohibited in `public`. Namespace creation is a Common pl
 | `user_credentials` | One immutable normalized local login per global user with versioned Argon2id metadata; no organization key |
 | `sessions` | Digest-only opaque web sessions with bounded lifetime and optional validated organization/membership context |
 | `authentication_throttles` | PostgreSQL-backed pseudonymized identifier/source failure windows and cooldown state |
-| `memberships` | User membership in an organization |
+| `memberships` | User membership in an organization; WP-002 adds an optional non-identity administrative reference |
 | `staff_profiles` | Organization-scoped staff extension of a membership |
 | `client_profiles` | Optional one-to-one extension of the client organization |
-| `permission_catalog` | Global permission-key catalogue; no `organization_id` |
-| `roles`, `role_permissions`, `membership_roles` | Organization-scoped role metadata and assignments |
+| `permission_catalog` | Global permission-key catalogue; no `organization_id`; WP-002 seeds exactly 21 active Common administration keys |
+| `roles`, `role_permissions`, `membership_roles` | Organization-scoped protected/custom role metadata, exact permission mappings and assignments |
 | `branches`, `fiscal_years` | References owned by the relevant organization |
 | `access_grants` | Explicit provider-to-client organization access scope |
 | `documents`, `document_versions` | Common metadata and immutable file versions |
 | `document_access_rules`, `document_releases` | Direct access and auditable release of a specific Common version |
 | `notifications`, `notification_preferences`, `notification_recipients`, `notification_deliveries` | Notification aggregate, preference, recipient state, and delivery attempts |
 | `activity_events` | Permission-filtered operational history |
-| `audit_events` | Append-only evidence with actor/cross-organization context plus constrained global Common authentication events |
+| `audit_events` | Append-only evidence with actor/cross-organization context plus constrained global Common authentication and global-user administration events |
 | `outbox_events`, `inbox_receipts` | Transactional event envelope and tenant-scoped idempotency receipt |
 
 The SQL migrations are the exact source for columns, types, nullability, defaults, indexes, checks, and delete behavior. Identifiers are application-generated opaque UUIDv7-compatible values; no UUID extension is required. System times use UTC `timestamptz`, business/effective periods use `date`, states use text plus checks, and mutable roots carry a positive optimistic `version`. Every foreign key has a child-side primary, unique, or ordinary index whose leading columns match the complete foreign-key column list in order; an integration catalogue assertion enforces this convention.
@@ -62,7 +62,15 @@ There is no generic `entity_type/entity_id` document-link table. A future `pract
 
 ## Audit and events
 
-Audit events support exactly four actor forms: a system actor with no user context, a global user without membership context, a same-tenant user/membership without a grant, and a cross-organization user/membership with the matching provider/client grant. The membership candidate key and composite FK prove the membership belongs to the recorded user. Explicit null-complete checks prevent partial context and avoid accidental `NULL` success. WP-001 adds explicit request ID, reason code and source fields and permits `organization_id IS NULL` only for the frozen pre-context Common authentication events; those rows cannot carry membership/grant context and keep both JSON metadata objects empty. Audit rows reject ordinary update/delete operations. No Common or domain foreign key cascades into audit deletion.
+Audit events support exactly four actor forms: a system actor with no user context, a global user without membership context, a same-tenant user/membership without a grant, and a cross-organization user/membership with the matching provider/client grant. The membership candidate key and composite FK prove the membership belongs to the recorded user. Explicit null-complete checks prevent partial context and avoid accidental `NULL` success. WP-001 adds explicit request ID, reason code and source fields and permits `organization_id IS NULL` for the frozen pre-context Common authentication events. WP-002 adds a separate administration catalogue and narrowly allows null organization for successful global-user lifecycle events and validated global-user mutation denials; tenant events require organization context. WP-002 metadata is closed to safe states, changed-field names, opaque IDs and versions. Audit rows reject ordinary update/delete operations. No Common or domain foreign key cascades into audit deletion.
+
+## WP-002 organization and authorization roots
+
+The permission catalogue contains exactly 21 Common administration keys and no audit, catalogue-admin or future-domain permissions. Newly created or explicitly bootstrapped organizations receive two protected built-ins transactionally: `organization_owner` maps to all 21 keys and `organization_admin` maps to the 20 keys other than `common.organization.admin`. Existing organizations and memberships receive no inferred roles or authority.
+
+Roles and their permission/assignment joins remain organization-scoped through composite keys. Runtime uses transaction advisory locks for owner-affecting changes and delegation decisions, then re-reads active user, organization, membership, staff, role, mapping and permission rows. That post-lock revalidation also applies when membership or staff reactivation could make dormant protected or delegated authority effective. Existing organization relationships, access grants and client-owned branches are the only narrower-scope evidence. No invitation, direct-user permission, inheritance, explicit-deny or scope-assignment table is added.
+
+The optional membership `administrative_reference` is persisted unchanged only when it is 1–128 characters with no surrounding whitespace; validation rejects noncanonical input before the check constraint can fail. Public staff and custom-role creation recognize only `staff_profiles_code_key` and `roles_business_key` as expected organization-local uniqueness conflicts. Savepoint recovery keeps the containing transaction usable for the required safe denial audit; every other PostgreSQL error retains internal-failure semantics.
 
 ## WP-001 credential, session and throttle roots
 
@@ -100,4 +108,4 @@ The repository validator uses fail-closed lexical scanning for line and nested b
 
 ## Runtime impact
 
-Revised WP-001 adds the bounded Common browser authentication/tenant foundation described above. It adds no organization/user administration, MFA, recovery, OAuth, Mobile authentication, full RBAC, RLS, UI, Practice workflow, Accounting book/voucher/ledger/inventory table, document upload, notification worker, outbox publisher or inbox consumer. Existing accounting invariants and Client Portal restrictions are unchanged.
+Revised WP-001 adds the bounded Common browser authentication/tenant foundation described above. Revised WP-002 adds only Common organization/global-user/membership/staff administration and shared RBAC evaluation. It adds no invitations, recovery, MFA, OAuth, Mobile authentication, module entitlement, RLS, UI, client/branch/financial-year CRUD, Practice workflow, Accounting book/voucher/ledger/inventory table, future-domain permission, document upload, notification worker, outbox publisher or inbox consumer. Existing accounting invariants and Client Portal restrictions are unchanged.
